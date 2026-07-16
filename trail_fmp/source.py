@@ -8,8 +8,11 @@ vocabulary. aiofmp is async; ``load`` bridges to it with ``asyncio.run``.
 from __future__ import annotations
 
 import asyncio
+import bisect
+import concurrent.futures
 import datetime as dt
 import os
+import warnings
 
 import polars as pl
 
@@ -21,9 +24,29 @@ from trail_fmp import convert, mapping
 
 _FREQ_TO_PERIOD = {"annual": "annual", "quarterly": "quarter"}
 
+# fields whose values are a CURRENT snapshot broadcast onto every period - not PIT series
+_SNAPSHOT_FIELDS = set(mapping.PROFILE_FIELDS) | {
+    f for f, (e, _) in mapping.RATIO_FIELDS.items() if e == "scores"
+}
+
+
+class SourceEntityWarning(UserWarning):
+    """A source skipped an entity that failed to load (others proceeded)."""
+
 
 def _parse_date(s: str) -> dt.datetime:
     return dt.datetime.strptime(s[:10], "%Y-%m-%d")
+
+
+def _run(coro):
+    """asyncio.run, or a fresh loop in a worker thread when one is already running
+    (Jupyter / async hosts) - the per-load fresh-client design makes this safe."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro)
+    with concurrent.futures.ThreadPoolExecutor(1) as ex:
+        return ex.submit(asyncio.run, coro).result()
 
 
 class FmpSource(ExtendedDataSource):
@@ -41,6 +64,8 @@ class FmpSource(ExtendedDataSource):
         self.cached = bool(self.options.get("cached", False))
         self.cache_dir = self.options.get("cache_dir")  # Parquet cache location (with cached: true)
         self.limit = int(self.options.get("limit", 20))  # periods fetched per statement
+        rpm = self.options.get("requests_per_minute")  # plan cap; prevents 429 storms under gather
+        self.requests_per_minute = int(rpm) if rpm else None
         self._tickers = [str(t).upper() for t in (self.options.get("tickers") or [])]
         self._universe = self.options.get("universe")
 
@@ -50,10 +75,16 @@ class FmpSource(ExtendedDataSource):
         requested = {f for f in fields if f in mapping.PROVIDED_FIELDS}
         tickers = [str(t).upper() for t in entities] if entities else self.entities()
         if frequency == "daily":  # price-only: one row per trading day from the EOD chart
-            records = asyncio.run(self._aload_daily(tickers, periods))
+            records = _run(self._aload_daily(tickers, periods))
         else:
             period = _FREQ_TO_PERIOD.get(frequency or "annual", "annual")
-            records = asyncio.run(self._aload(tickers, requested, period))
+            # size the fetch to the requested window: enough periods to cover it (plus a
+            # margin for lag windows), never silently truncated by the configured default
+            limit = self.limit
+            if periods is not None:
+                span = periods[1] - periods[0] + 1 + 2
+                limit = span * (4 if period == "quarter" else 1)
+            records = _run(self._aload(tickers, requested, period, limit))
         panel = convert.to_panel(records, requested)
         if periods is not None and panel.height:
             lo, hi = periods
@@ -69,13 +100,16 @@ class FmpSource(ExtendedDataSource):
         """
         from aiofmp import FmpClient
 
-        client = FmpClient(self.api_key)
+        client = FmpClient(self.api_key, requests_per_minute=self.requests_per_minute)
         if self.cached:
-            if self.cache_dir:
-                os.environ["AIOFMP_CACHE_FILE_PATH"] = str(self.cache_dir)
             from aiofmp.cachedclient import CachedClient
 
-            return CachedClient(client)
+            storage = None
+            if self.cache_dir:  # pass storage directly - never mutate process env
+                from aiofmp.cachedclient.storage.parquet import ParquetStorage
+
+                storage = ParquetStorage(base_dir=str(self.cache_dir))
+            return CachedClient(client, storage=storage)
         return client
 
     async def _aload_daily(self, tickers: list[str], periods: tuple[int, int] | None) -> list[dict]:
@@ -93,15 +127,37 @@ class FmpSource(ExtendedDataSource):
             results = await asyncio.gather(*(one(t) for t in tickers))
             return [row for rows in results for row in rows]
 
-    async def _aload(self, tickers: list[str], fields: set[str], period: str) -> list[dict]:
-        """All tickers concurrently; aiofmp's client caps in-flight requests + rate."""
+    async def _aload(self, tickers: list[str], fields: set[str], period: str, limit: int) -> list[dict]:
+        """All tickers concurrently; aiofmp's client caps in-flight requests + rate.
+
+        Degrades per entity: a ticker that fails (paywalled endpoint, delisted symbol,
+        transient error after retries) is skipped with a warning instead of aborting the
+        panel - except auth/config-class errors, and except when every ticker fails.
+        """
+        from aiofmp.base import FMPAuthenticationError
+
         client = self._client()
         async with client:
             results = await asyncio.gather(
-                *(self._load_symbol(client, t, fields, period) for t in tickers))
-            return [row for rows in results for row in rows]
+                *(self._load_symbol(client, t, fields, period, limit) for t in tickers),
+                return_exceptions=True)
+        out: list[dict] = []
+        errors: list[tuple[str, BaseException]] = []
+        for ticker, res in zip(tickers, results):
+            if isinstance(res, FMPAuthenticationError):
+                raise res  # config-class: no ticker can succeed
+            if isinstance(res, BaseException):
+                errors.append((ticker, res))
+                warnings.warn(f"W-SOURCE-ENTITY fmp skipped {ticker}: {res}", SourceEntityWarning,
+                              stacklevel=2)
+                continue
+            out.extend(res)
+        if errors and not out:
+            raise errors[0][1]  # every entity failed: surface the cause, not an empty panel
+        return out
 
-    async def _load_symbol(self, client, ticker: str, fields: set[str], period: str) -> list[dict]:
+    async def _load_symbol(self, client, ticker: str, fields: set[str], period: str,
+                           limit: int) -> list[dict]:
         by_date: dict[str, dict] = {}  # period-end date str -> {canonical: value}
         # statements define the period grid; when any are requested, ratio/metric values only
         # attach to existing statement dates (create=False) so a stray ratio date can't mint a
@@ -125,16 +181,16 @@ class FmpSource(ExtendedDataSource):
         }
         tasks: dict = {}
         for s in stmts_needed:
-            tasks[("stmt", s)] = stmt_api[s](ticker, limit=self.limit, period=period)
+            tasks[("stmt", s)] = stmt_api[s](ticker, limit=limit, period=period)
         # a snapshot/price-only request still needs a period grid: anchor to statement dates
         anchor = not stmts_needed and (prof_fields or "scores" in endpoints
                                        or mapping.PRICE_FIELD in fields)
         if anchor:
-            tasks[("anchor",)] = client.statements.income_statement(ticker, limit=self.limit, period=period)
+            tasks[("anchor",)] = client.statements.income_statement(ticker, limit=limit, period=period)
         if ratio_w:
-            tasks[("ratios",)] = client.statements.financial_ratios(ticker, limit=self.limit, period=period)
+            tasks[("ratios",)] = client.statements.financial_ratios(ticker, limit=limit, period=period)
         if metric_w or want_mcap:
-            tasks[("metrics",)] = client.statements.key_metrics(ticker, limit=self.limit, period=period)
+            tasks[("metrics",)] = client.statements.key_metrics(ticker, limit=limit, period=period)
         if prof_fields:
             tasks[("profile",)] = client.company.profile(ticker)
         if "scores" in endpoints:
@@ -191,14 +247,10 @@ class FmpSource(ExtendedDataSource):
                 ticker, from_date=f"{dates[0][:4]}-01-01") or []
             series = sorted((p["date"], p["adjClose"]) for p in eod
                             if p.get("date") and p.get("adjClose") is not None)
-            for d in dates:
-                asof = None
-                for pdate, pval in series:
-                    if pdate <= d:
-                        asof = pval
-                    else:
-                        break
-                by_date[d][mapping.PRICE_FIELD] = asof
+            keys = [pdate for pdate, _ in series]
+            for d in dates:  # last close on or before d (ISO strings sort chronologically)
+                i = bisect.bisect_right(keys, d)
+                by_date[d][mapping.PRICE_FIELD] = series[i - 1][1] if i else None
 
         return [{"entity": ticker, "time": _parse_date(d), **vals} for d, vals in by_date.items()]
 
@@ -209,6 +261,9 @@ class FmpSource(ExtendedDataSource):
         return set(mapping.PROVIDED_FIELDS)
 
     def describe_field(self, field: str) -> FieldInfo | None:
+        if field in _SNAPSHOT_FIELDS:
+            return FieldInfo(field, True, "direct",
+                             "FMP - CURRENT snapshot broadcast to all periods (not PIT)")
         if field in mapping.PROVIDED_FIELDS:
             return FieldInfo(field, True, "direct", "FMP")
         return None

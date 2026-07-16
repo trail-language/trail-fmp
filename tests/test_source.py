@@ -126,6 +126,88 @@ def test_api_key_required(monkeypatch):
         FmpSource({"tickers": ["AAA"]})
 
 
+def test_late_appearing_field_survives_schema_inference():
+    """P1 regression: with >100 ragged records, a field first seen after record 100 must not
+    be silently dropped by polars' default 100-record schema inference."""
+    import datetime as dt
+
+    from trail_fmp import convert
+
+    records = [{"entity": f"T{i}", "time": dt.datetime(2020, 1, 1), "income.revenue": 1.0}
+               for i in range(110)]
+    records.append({"entity": "LATE", "time": dt.datetime(2020, 1, 1),
+                    "income.revenue": 2.0, "income.ebitda": 99.0})
+    panel = convert.to_panel(records, {"income.revenue", "income.ebitda"})
+    late = panel.filter(pl.col("entity") == "LATE")
+    assert late["income.ebitda"].to_list() == [99.0]  # was silently all-null pre-fix
+
+
+def test_one_failing_ticker_degrades_with_warning(monkeypatch):
+    import conftest
+
+    class _Flaky(conftest._Statements):
+        async def income_statement(self, symbol, limit=None, period=None):
+            if symbol == "BAD":
+                raise RuntimeError("boom 402-ish")
+            return await super().income_statement(symbol, limit=limit, period=period)
+
+    class _FlakyClient(conftest.FakeClient):
+        def __init__(self):
+            super().__init__()
+            self.statements = _Flaky()
+
+    from trail_fmp.source import SourceEntityWarning
+
+    src = FmpSource({"api_key": "k", "tickers": ["AAA", "BAD"]})
+    monkeypatch.setattr(FmpSource, "_client", lambda self: _FlakyClient())
+    with pytest.warns(SourceEntityWarning, match="skipped BAD"):
+        panel = src.load({"income.revenue"})
+    assert set(panel["entity"].unique().to_list()) == {"AAA"}  # BAD skipped, AAA intact
+
+    src_all_bad = FmpSource({"api_key": "k", "tickers": ["BAD"]})
+    monkeypatch.setattr(FmpSource, "_client", lambda self: _FlakyClient())
+    with pytest.raises(RuntimeError, match="boom"):  # every entity failed: surface the cause
+        src_all_bad.load({"income.revenue"})
+
+
+def test_load_works_inside_running_event_loop(fmp_source):
+    """Jupyter case: load() called while an event loop is running must not RuntimeError."""
+    import asyncio
+
+    async def main():
+        return fmp_source.load({"income.revenue"})
+
+    panel = asyncio.run(main())
+    assert panel.height >= 1
+
+
+def test_limit_derived_from_periods(monkeypatch):
+    seen = {}
+
+    class _Recording(conftest_stmts()):
+        async def income_statement(self, symbol, limit=None, period=None):
+            seen["limit"] = limit
+            return await super().income_statement(symbol, limit=limit, period=period)
+
+    import conftest
+
+    class _RecClient(conftest.FakeClient):
+        def __init__(self):
+            super().__init__()
+            self.statements = _Recording()
+
+    src = FmpSource({"api_key": "k", "tickers": ["AAA"], "limit": 20})
+    monkeypatch.setattr(FmpSource, "_client", lambda self: _RecClient())
+    src.load({"income.revenue"}, periods=(2020, 2023))
+    assert seen["limit"] == 6  # 4-year span + 2 margin, annual
+
+
+def conftest_stmts():
+    import conftest
+
+    return conftest._Statements
+
+
 def test_fetches_run_concurrently(monkeypatch):
     """4 tickers x 4 endpoints with 30ms latency each: serial would be ~480ms+, concurrent
     should complete well under half that (aiofmp itself caps in-flight concurrency)."""

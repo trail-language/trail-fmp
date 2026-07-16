@@ -26,7 +26,9 @@ def to_panel(records: list[dict], fields: set[str]) -> pl.DataFrame:
         schema.update({f: _dtype(f) for f in requested})
         return pl.DataFrame(schema=schema)
 
-    df = pl.DataFrame(records)
+    # infer_schema_length=None scans ALL records: with ragged dicts, default inference reads
+    # only the first 100, silently dropping any field whose first value appears later
+    df = pl.from_dicts(records, infer_schema_length=None)
     for f in requested:  # a field no symbol carried is still a (null) column
         if f not in df.columns:
             df = df.with_columns(pl.lit(None).alias(f))
