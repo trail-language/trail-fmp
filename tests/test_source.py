@@ -67,6 +67,23 @@ def test_period_bounds_filter(fmp_source):
     assert panel["time"].dt.year().unique().to_list() == [2023]
 
 
+def test_snapshot_only_request_still_yields_rows(fmp_source):
+    # meta.country alone (the Gen-B bridge case) must anchor to statement dates, not return []
+    panel = fmp_source.load({"meta.country"})
+    assert panel.height >= 1
+    assert panel["meta.country"].unique().to_list() == ["USA"]
+
+
+def test_off_grid_ratio_date_does_not_mint_a_row(fmp_source, monkeypatch):
+    import conftest
+
+    # a ratio dated off the statement grid must not create a spurious partial row
+    monkeypatch.setitem(conftest._RATIOS, "annual", [{"date": "2023-11-15", "grossProfitMargin": 0.99}])
+    panel = fmp_source.load({"income.revenue", "fmp.gross_margin"})
+    assert set(panel["time"].dt.year().to_list()) == {2022, 2023}  # only the statement dates
+    assert panel["fmp.gross_margin"].to_list() == [None, None]     # off-grid ratio dropped
+
+
 def test_api_key_required(monkeypatch):
     monkeypatch.delenv("FMP_API_KEY", raising=False)
     with pytest.raises(ConfigError, match="E-FMP-KEY"):

@@ -31,5 +31,6 @@ def to_panel(records: list[dict], fields: set[str]) -> pl.DataFrame:
         if f not in df.columns:
             df = df.with_columns(pl.lit(None).alias(f))
     casts = [pl.col("time").cast(pl.Datetime("us"))]
-    casts += [pl.col(f).cast(_dtype(f)) for f in requested]
+    # non-strict: a stray unparseable value nulls that cell instead of aborting the whole batch
+    casts += [pl.col(f).cast(_dtype(f), strict=False) for f in requested]
     return df.with_columns(casts).select(["entity", "time", *requested]).sort(["entity", "time"])

@@ -79,18 +79,23 @@ class FmpSource(ExtendedDataSource):
 
     async def _load_symbol(self, client, ticker: str, fields: set[str], period: str) -> list[dict]:
         by_date: dict[str, dict] = {}  # period-end date str -> {canonical: value}
+        # statements define the period grid; when any are requested, ratio/metric values only
+        # attach to existing statement dates (create=False) so a stray ratio date can't mint a
+        # partial row. With no statement requested, ratio dates legitimately create the rows.
+        stmts_needed = mapping.statements_needed(fields)
+        endpoints = mapping.ratio_endpoints_needed(fields)
 
-        def cell(date_str, canon, value):
-            if date_str:
+        def cell(date_str, canon, value, create=True):
+            if date_str and (create or date_str in by_date):
                 by_date.setdefault(date_str, {})[canon] = value
 
-        # --- date-keyed: statements ---
+        # --- date-keyed: statements (the grid) ---
         stmt_api = {
             "income": client.statements.income_statement,
             "balance": client.statements.balance_sheet_statement,
             "cash": client.statements.cash_flow_statement,
         }
-        for s in mapping.statements_needed(fields):
+        for s in stmts_needed:
             rows = await stmt_api[s](ticker, limit=self.limit, period=period) or []
             wanted = {f: w for f, (sk, w) in mapping.STATEMENT_FIELDS.items() if f in fields and sk == s}
             for r in rows:
@@ -99,17 +104,25 @@ class FmpSource(ExtendedDataSource):
                     if v is not None and canon in mapping.ABS_FIELDS:
                         v = abs(v)
                     cell(r.get("date"), canon, v)
+        on_grid = not stmts_needed  # ratios may create rows only when no statement anchors them
 
-        # --- date-keyed: ratios / key-metrics (+ per-period market cap) ---
-        for ep in mapping.ratio_endpoints_needed(fields) & {"ratios", "metrics"}:
-            rows = await self._ratio_rows(client, ticker, ep, period) or []
-            wanted = {f: w for f, (e, w) in mapping.RATIO_FIELDS.items() if f in fields and e == ep}
-            for r in rows:
-                for canon, wire in wanted.items():
-                    cell(r.get("date"), canon, r.get(wire))
-        if mapping.MARKET_CAP_FIELD in fields:
+        # --- date-keyed: ratios ---
+        ratio_w = {f: w for f, (e, w) in mapping.RATIO_FIELDS.items() if f in fields and e == "ratios"}
+        if ratio_w:
+            for r in await client.statements.financial_ratios(ticker, limit=self.limit, period=period) or []:
+                for canon, wire in ratio_w.items():
+                    cell(r.get("date"), canon, r.get(wire), create=on_grid)
+
+        # --- date-keyed: key-metrics serves both metric fmp.* fields and per-period market cap ---
+        metric_w = {f: w for f, (e, w) in mapping.RATIO_FIELDS.items() if f in fields and e == "metrics"}
+        want_mcap = mapping.MARKET_CAP_FIELD in fields
+        if metric_w or want_mcap:
             for r in await client.statements.key_metrics(ticker, limit=self.limit, period=period) or []:
-                cell(r.get("date"), mapping.MARKET_CAP_FIELD, r.get("marketCap"))
+                d = r.get("date")
+                for canon, wire in metric_w.items():
+                    cell(d, canon, r.get(wire), create=on_grid)
+                if want_mcap:
+                    cell(d, mapping.MARKET_CAP_FIELD, r.get("marketCap"), create=on_grid)
 
         # --- snapshot (no date axis of their own): broadcast onto every period-end ---
         broadcast: dict[str, object] = {}
@@ -119,12 +132,18 @@ class FmpSource(ExtendedDataSource):
             for canon in prof_fields:
                 val = prof.get(mapping.PROFILE_FIELDS[canon])
                 broadcast[canon] = to_iso3(val) if canon == mapping.COUNTRY_FIELD else val
-        if "scores" in mapping.ratio_endpoints_needed(fields):
+        if "scores" in endpoints:
             scores = await client.statements.financial_scores(ticker) or [{}]
             row = scores[0] if isinstance(scores, list) else scores
             for canon, (e, wire) in mapping.RATIO_FIELDS.items():
                 if canon in fields and e == "scores":
                     broadcast[canon] = row.get(wire)
+
+        # a snapshot/price-only request still needs a period grid: anchor to statement dates
+        if not by_date and (broadcast or mapping.PRICE_FIELD in fields):
+            for r in await client.statements.income_statement(ticker, limit=self.limit, period=period) or []:
+                if r.get("date"):
+                    by_date.setdefault(r["date"], {})
         for vals in by_date.values():
             vals.update(broadcast)
 
@@ -133,7 +152,8 @@ class FmpSource(ExtendedDataSource):
             dates = sorted(by_date)
             eod = await client.chart.historical_price_dividend_adjusted(
                 ticker, from_date=f"{dates[0][:4]}-01-01") or []
-            series = sorted((p["date"], p.get("adjClose")) for p in eod if p.get("adjClose") is not None)
+            series = sorted((p["date"], p["adjClose"]) for p in eod
+                            if p.get("date") and p.get("adjClose") is not None)
             for d in dates:
                 asof = None
                 for pdate, pval in series:
@@ -144,11 +164,6 @@ class FmpSource(ExtendedDataSource):
                 by_date[d][mapping.PRICE_FIELD] = asof
 
         return [{"entity": ticker, "time": _parse_date(d), **vals} for d, vals in by_date.items()]
-
-    async def _ratio_rows(self, client, ticker: str, endpoint: str, period: str):
-        if endpoint == "ratios":
-            return await client.statements.financial_ratios(ticker, limit=self.limit, period=period)
-        return await client.statements.key_metrics(ticker, limit=self.limit, period=period)
 
     # --- extended tier ---
     def available_fields(self) -> set[str]:
