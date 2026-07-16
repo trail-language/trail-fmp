@@ -124,3 +124,43 @@ def test_api_key_required(monkeypatch):
     monkeypatch.delenv("FMP_API_KEY", raising=False)
     with pytest.raises(ConfigError, match="E-FMP-KEY"):
         FmpSource({"tickers": ["AAA"]})
+
+
+def test_fetches_run_concurrently(monkeypatch):
+    """4 tickers x 4 endpoints with 30ms latency each: serial would be ~480ms+, concurrent
+    should complete well under half that (aiofmp itself caps in-flight concurrency)."""
+    import asyncio
+    import time
+
+    import conftest
+
+    class _SlowStatements(conftest._Statements):
+        async def income_statement(self, symbol, limit=None, period=None):
+            await asyncio.sleep(0.03)
+            return await super().income_statement(symbol, limit=limit, period=period)
+
+        async def balance_sheet_statement(self, symbol, limit=None, period=None):
+            await asyncio.sleep(0.03)
+            return await super().balance_sheet_statement(symbol, limit=limit, period=period)
+
+        async def cash_flow_statement(self, symbol, limit=None, period=None):
+            await asyncio.sleep(0.03)
+            return await super().cash_flow_statement(symbol, limit=limit, period=period)
+
+        async def financial_ratios(self, symbol, limit=None, period=None):
+            await asyncio.sleep(0.03)
+            return await super().financial_ratios(symbol, limit=limit, period=period)
+
+    class _SlowClient(conftest.FakeClient):
+        def __init__(self):
+            super().__init__()
+            self.statements = _SlowStatements()
+
+    src = FmpSource({"api_key": "k", "tickers": ["A1", "A2", "A3", "A4"]})
+    monkeypatch.setattr(FmpSource, "_client", lambda self: _SlowClient())
+    t0 = time.perf_counter()
+    panel = src.load({"income.revenue", "balance.total_assets", "cash.cfo", "fmp.gross_margin"})
+    elapsed = time.perf_counter() - t0
+    assert set(panel["entity"].unique().to_list()) == {"A1", "A2", "A3", "A4"}
+    # 16 slow calls x 30ms serial = 480ms; concurrent should be a small multiple of one call
+    assert elapsed < 0.25, f"fetches appear serial: {elapsed:.3f}s"
