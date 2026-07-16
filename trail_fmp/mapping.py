@@ -64,7 +64,7 @@ RATIO_FIELDS: dict[str, tuple[str, str]] = {
     "fmp.ebit_margin": ("ratios", "ebitMargin"),
     "fmp.current_ratio": ("ratios", "currentRatio"),
     "fmp.debt_to_equity": ("ratios", "debtToEquityRatio"),
-    "fmp.roe": ("ratios", "returnOnEquity"),
+    "fmp.roe": ("metrics", "returnOnEquity"),  # /ratios has no returnOnEquity; it lives in key-metrics
     "fmp.roic": ("metrics", "returnOnInvestedCapital"),
     "fmp.ev_to_sales": ("metrics", "evToSales"),
     "fmp.fcf_yield": ("metrics", "freeCashFlowYield"),

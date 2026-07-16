@@ -35,8 +35,10 @@ _CASH = {
     ],
     "quarter": [{"date": "2023-09-30", "operatingCashFlow": 80.0, "capitalExpenditure": -12.0, "freeCashFlow": 68.0}],
 }
-_RATIOS = {"annual": [{"date": "2023-12-31", "grossProfitMargin": 0.4, "returnOnEquity": 0.15}], "quarter": []}
-_METRICS = {"annual": [{"date": "2023-12-31", "marketCap": 5000.0, "returnOnInvestedCapital": 0.12}], "quarter": []}
+# field placement mirrors the live /stable API: returnOnEquity is in key-metrics, NOT /ratios
+_RATIOS = {"annual": [{"date": "2023-12-31", "grossProfitMargin": 0.4}], "quarter": []}
+_METRICS = {"annual": [{"date": "2023-12-31", "marketCap": 5000.0, "returnOnInvestedCapital": 0.12,
+                        "returnOnEquity": 0.15}], "quarter": []}
 _SCORES = [{"symbol": "AAA", "piotroskiScore": 7.0, "altmanZScore": 3.2}]
 _PROFILE = [{"symbol": "AAA", "sector": "Technology", "exchange": "NASDAQ",
              "country": "US", "isActivelyTrading": True, "marketCap": 5000.0}]

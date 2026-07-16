@@ -39,6 +39,7 @@ class FmpSource(ExtendedDataSource):
                 "E-FMP-KEY FMP requires an API key; set options.api_key or FMP_API_KEY"
             )
         self.cached = bool(self.options.get("cached", False))
+        self.cache_dir = self.options.get("cache_dir")  # Parquet cache location (with cached: true)
         self.limit = int(self.options.get("limit", 20))  # periods fetched per statement
         self._tickers = [str(t).upper() for t in (self.options.get("tickers") or [])]
         self._universe = self.options.get("universe")
@@ -58,16 +59,21 @@ class FmpSource(ExtendedDataSource):
         return panel
 
     def _client(self):
-        """The aiofmp client (optionally the Parquet-caching wrapper)."""
-        if self.cached:
-            os.environ.setdefault("FMP_API_KEY", self.api_key)
-            os.environ["AIOFMP_CACHED"] = "true"
-            from aiofmp.fmp_client import get_fmp_client
+        """A fresh aiofmp client per load (optionally wrapped in the Parquet cache).
 
-            return get_fmp_client()
+        Constructed per call rather than via aiofmp's module singleton: each load() runs in
+        its own asyncio.run() loop, and a shared client would pin its session to a dead loop.
+        """
         from aiofmp import FmpClient
 
-        return FmpClient(self.api_key)
+        client = FmpClient(self.api_key)
+        if self.cached:
+            if self.cache_dir:
+                os.environ["AIOFMP_CACHE_FILE_PATH"] = str(self.cache_dir)
+            from aiofmp.cachedclient import CachedClient
+
+            return CachedClient(client)
+        return client
 
     async def _aload(self, tickers: list[str], fields: set[str], period: str) -> list[dict]:
         client = self._client()
