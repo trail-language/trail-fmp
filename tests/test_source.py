@@ -52,9 +52,45 @@ def test_price_as_of_period_end(fmp_source):
     assert d[2022]["price.adj_close"] == 28.0  # 2022-12-30 as-of 2022-12-31
 
 
-def test_capabilities_declares_dual_frequency(fmp_source):
+def test_capabilities_declares_three_frequencies(fmp_source):
     caps = fmp_source.capabilities()
-    assert caps.frequency == "annual" and caps.frequencies == ("annual", "quarterly")
+    assert caps.frequency == "annual" and caps.frequencies == ("annual", "quarterly", "daily")
+
+
+def test_new_statement_fields(fmp_source):
+    panel = fmp_source.load({
+        "income.ebitda", "income.depreciation_amortization", "income.sga",
+        "balance.net_fixed_assets", "balance.goodwill", "balance.minority_interest",
+        "cash.cfi", "cash.cff", "cash.net_change_in_cash", "cash.dividends_paid",
+    })
+    row = panel.filter(pl.col("time").dt.year() == 2023).to_dicts()[0]
+    assert row["income.ebitda"] == 240.0
+    assert row["income.depreciation_amortization"] == 40.0
+    assert row["balance.net_fixed_assets"] == 900.0
+    assert row["balance.goodwill"] == 400.0
+    assert row["cash.cfi"] == -120.0            # signed flow, NOT abs-normalized
+    assert row["cash.net_change_in_cash"] == 100.0
+    assert row["cash.dividends_paid"] == 60.0   # abs of -60 (outflow magnitude, like capex)
+
+
+def test_expanded_fmp_ratios(fmp_source):
+    panel = fmp_source.load({"fmp.dividend_yield", "fmp.dividend_per_share", "fmp.pe",
+                             "fmp.ev_to_ebitda", "fmp.graham_number", "fmp.ccc"})
+    row = panel.filter(pl.col("time").dt.year() == 2023).to_dicts()[0]
+    assert row["fmp.dividend_yield"] == 0.012
+    assert row["fmp.dividend_per_share"] == 2.5
+    assert row["fmp.pe"] == 22.0
+    assert row["fmp.ev_to_ebitda"] == 14.0
+    assert row["fmp.graham_number"] == 95.0
+    assert row["fmp.ccc"] == 30.0
+
+
+def test_daily_frequency_serves_price_only(fmp_source):
+    assert fmp_source.available_fields(frequency="daily") == {"price.adj_close"}
+    assert "income.revenue" in fmp_source.available_fields()  # default unchanged
+    panel = fmp_source.load({"price.adj_close"}, frequency="daily")
+    assert panel.height == 3  # one row per trading day in the fake EOD series
+    assert panel["price.adj_close"].to_list() == [28.0, 30.0, 33.0]  # sorted by time
 
 
 def test_entities_kwarg_overrides_configured_tickers(fmp_source):

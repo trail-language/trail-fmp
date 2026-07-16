@@ -11,10 +11,14 @@ _INCOME = {
     "annual": [
         {"date": "2023-12-31", "period": "FY", "revenue": 1000.0, "costOfRevenue": 600.0,
          "grossProfit": 400.0, "operatingIncome": 200.0, "netIncome": 120.0, "interestExpense": 20.0,
-         "incomeTaxExpense": 30.0, "incomeBeforeTax": 150.0, "epsDiluted": 5.0, "weightedAverageShsOutDil": 24.0},
+         "incomeTaxExpense": 30.0, "incomeBeforeTax": 150.0, "epsDiluted": 5.0, "weightedAverageShsOutDil": 24.0,
+         "weightedAverageShsOut": 23.0, "ebitda": 240.0, "depreciationAndAmortization": 40.0,
+         "sellingGeneralAndAdministrativeExpenses": 100.0},
         {"date": "2022-12-31", "period": "FY", "revenue": 900.0, "costOfRevenue": 540.0,
          "grossProfit": 360.0, "operatingIncome": 180.0, "netIncome": 108.0, "interestExpense": 18.0,
-         "incomeTaxExpense": 27.0, "incomeBeforeTax": 135.0, "epsDiluted": 4.5, "weightedAverageShsOutDil": 24.0},
+         "incomeTaxExpense": 27.0, "incomeBeforeTax": 135.0, "epsDiluted": 4.5, "weightedAverageShsOutDil": 24.0,
+         "weightedAverageShsOut": 23.0, "ebitda": 216.0, "depreciationAndAmortization": 36.0,
+         "sellingGeneralAndAdministrativeExpenses": 90.0},
     ],
     "quarter": [
         {"date": "2023-09-30", "period": "Q3", "revenue": 260.0, "netIncome": 31.0},
@@ -23,22 +27,30 @@ _INCOME = {
 }
 _BALANCE = {
     "annual": [
-        {"date": "2023-12-31", "totalAssets": 2000.0, "totalStockholdersEquity": 800.0, "totalDebt": 700.0},
+        {"date": "2023-12-31", "totalAssets": 2000.0, "totalStockholdersEquity": 800.0, "totalDebt": 700.0,
+         "propertyPlantEquipmentNet": 900.0, "cashAndCashEquivalents": 250.0,
+         "cashAndShortTermInvestments": 300.0, "minorityInterest": 40.0, "commonStock": 100.0,
+         "goodwill": 400.0},
         {"date": "2022-12-31", "totalAssets": 1800.0, "totalStockholdersEquity": 720.0, "totalDebt": 630.0},
     ],
     "quarter": [{"date": "2023-09-30", "totalAssets": 1950.0}],
 }
 _CASH = {
     "annual": [
-        {"date": "2023-12-31", "operatingCashFlow": 300.0, "capitalExpenditure": -50.0, "freeCashFlow": 250.0},
+        {"date": "2023-12-31", "operatingCashFlow": 300.0, "capitalExpenditure": -50.0, "freeCashFlow": 250.0,
+         "netCashProvidedByInvestingActivities": -120.0, "netCashProvidedByFinancingActivities": -80.0,
+         "netChangeInCash": 100.0, "netDividendsPaid": -60.0},
         {"date": "2022-12-31", "operatingCashFlow": 270.0, "capitalExpenditure": -45.0, "freeCashFlow": 225.0},
     ],
     "quarter": [{"date": "2023-09-30", "operatingCashFlow": 80.0, "capitalExpenditure": -12.0, "freeCashFlow": 68.0}],
 }
 # field placement mirrors the live /stable API: returnOnEquity is in key-metrics, NOT /ratios
-_RATIOS = {"annual": [{"date": "2023-12-31", "grossProfitMargin": 0.4}], "quarter": []}
+_RATIOS = {"annual": [{"date": "2023-12-31", "grossProfitMargin": 0.4, "dividendYield": 0.012,
+                       "dividendPerShare": 2.5, "quickRatio": 0.9,
+                       "priceToEarningsRatio": 22.0}], "quarter": []}
 _METRICS = {"annual": [{"date": "2023-12-31", "marketCap": 5000.0, "returnOnInvestedCapital": 0.12,
-                        "returnOnEquity": 0.15}], "quarter": []}
+                        "returnOnEquity": 0.15, "evToEBITDA": 14.0, "grahamNumber": 95.0,
+                        "cashConversionCycle": 30.0}], "quarter": []}
 _SCORES = [{"symbol": "AAA", "piotroskiScore": 7.0, "altmanZScore": 3.2}]
 _PROFILE = [{"symbol": "AAA", "sector": "Technology", "exchange": "NASDAQ",
              "country": "US", "isActivelyTrading": True, "marketCap": 5000.0}]

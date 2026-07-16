@@ -25,6 +25,10 @@ STATEMENT_FIELDS: dict[str, tuple[str, str]] = {
     "income.income_before_tax": ("income", "incomeBeforeTax"),
     "income.eps_diluted": ("income", "epsDiluted"),
     "income.weighted_average_shares_diluted": ("income", "weightedAverageShsOutDil"),
+    "income.weighted_average_shares": ("income", "weightedAverageShsOut"),
+    "income.ebitda": ("income", "ebitda"),
+    "income.depreciation_amortization": ("income", "depreciationAndAmortization"),
+    "income.sga": ("income", "sellingGeneralAndAdministrativeExpenses"),
     "balance.total_assets": ("balance", "totalAssets"),
     "balance.current_assets": ("balance", "totalCurrentAssets"),
     "balance.current_liabilities": ("balance", "totalCurrentLiabilities"),
@@ -36,14 +40,24 @@ STATEMENT_FIELDS: dict[str, tuple[str, str]] = {
     "balance.accounts_receivable": ("balance", "netReceivables"),
     "balance.inventory": ("balance", "inventory"),
     "balance.accounts_payable": ("balance", "accountPayables"),
+    "balance.net_fixed_assets": ("balance", "propertyPlantEquipmentNet"),
+    "balance.cash_and_equivalents": ("balance", "cashAndCashEquivalents"),
+    "balance.cash_and_short_term_investments": ("balance", "cashAndShortTermInvestments"),
+    "balance.minority_interest": ("balance", "minorityInterest"),
+    "balance.common_stock": ("balance", "commonStock"),
+    "balance.goodwill": ("balance", "goodwill"),
     "cash.cfo": ("cash", "operatingCashFlow"),
     "cash.capex": ("cash", "capitalExpenditure"),
     "cash.free_cash_flow": ("cash", "freeCashFlow"),
     "cash.stock_issued": ("cash", "commonStockIssuance"),
+    "cash.cfi": ("cash", "netCashProvidedByInvestingActivities"),
+    "cash.cff": ("cash", "netCashProvidedByFinancingActivities"),
+    "cash.net_change_in_cash": ("cash", "netChangeInCash"),
+    "cash.dividends_paid": ("cash", "netDividendsPaid"),
 }
 
-# fields reported as a signed magnitude, normalized with abs()
-ABS_FIELDS = {"cash.capex"}
+# fields reported as a signed cash-outflow magnitude, normalized with abs()
+ABS_FIELDS = {"cash.capex", "cash.dividends_paid"}
 
 # meta from the company profile (a current snapshot, broadcast to every period)
 PROFILE_FIELDS: dict[str, str] = {
@@ -57,18 +71,63 @@ MARKET_CAP_FIELD = "meta.market_cap"  # from key-metrics per period (marketCap)
 
 PRICE_FIELD = "price.adj_close"  # from the dividend-adjusted EOD chart, sampled at period-end
 
-# fmp.* plugin fields -> (endpoint, wire). endpoint in {ratios, metrics, scores}
+# fmp.* plugin fields -> (endpoint, wire). endpoint in {ratios, metrics, scores}.
+# Wire names verified against live /stable rows (ORCL) 2026-07-17.
 RATIO_FIELDS: dict[str, tuple[str, str]] = {
+    # margins & profitability (/ratios)
     "fmp.gross_margin": ("ratios", "grossProfitMargin"),
     "fmp.net_margin": ("ratios", "netProfitMargin"),
     "fmp.ebit_margin": ("ratios", "ebitMargin"),
+    "fmp.ebitda_margin": ("ratios", "ebitdaMargin"),
+    "fmp.operating_margin": ("ratios", "operatingProfitMargin"),
+    "fmp.pretax_margin": ("ratios", "pretaxProfitMargin"),
+    "fmp.effective_tax_rate": ("ratios", "effectiveTaxRate"),
+    # liquidity & leverage (/ratios)
     "fmp.current_ratio": ("ratios", "currentRatio"),
+    "fmp.quick_ratio": ("ratios", "quickRatio"),
+    "fmp.cash_ratio": ("ratios", "cashRatio"),
     "fmp.debt_to_equity": ("ratios", "debtToEquityRatio"),
+    "fmp.debt_to_assets": ("ratios", "debtToAssetsRatio"),
+    "fmp.financial_leverage": ("ratios", "financialLeverageRatio"),
+    "fmp.interest_coverage": ("ratios", "interestCoverageRatio"),
+    # turnover (/ratios)
+    "fmp.asset_turnover": ("ratios", "assetTurnover"),
+    "fmp.inventory_turnover": ("ratios", "inventoryTurnover"),
+    "fmp.receivables_turnover": ("ratios", "receivablesTurnover"),
+    "fmp.payables_turnover": ("ratios", "payablesTurnover"),
+    # price multiples & dividends (/ratios)
+    "fmp.pe": ("ratios", "priceToEarningsRatio"),
+    "fmp.pb": ("ratios", "priceToBookRatio"),
+    "fmp.ps": ("ratios", "priceToSalesRatio"),
+    "fmp.price_to_fcf": ("ratios", "priceToFreeCashFlowRatio"),
+    "fmp.peg": ("ratios", "priceToEarningsGrowthRatio"),
+    "fmp.dividend_yield": ("ratios", "dividendYield"),
+    "fmp.dividend_per_share": ("ratios", "dividendPerShare"),
+    "fmp.payout_ratio": ("ratios", "dividendPayoutRatio"),
+    # returns & valuation (key-metrics)
     "fmp.roe": ("metrics", "returnOnEquity"),  # /ratios has no returnOnEquity; it lives in key-metrics
+    "fmp.roa": ("metrics", "returnOnAssets"),
     "fmp.roic": ("metrics", "returnOnInvestedCapital"),
+    "fmp.roce": ("metrics", "returnOnCapitalEmployed"),
+    "fmp.earnings_yield": ("metrics", "earningsYield"),
     "fmp.ev_to_sales": ("metrics", "evToSales"),
+    "fmp.ev_to_ebitda": ("metrics", "evToEBITDA"),
+    "fmp.ev_to_fcf": ("metrics", "evToFreeCashFlow"),
     "fmp.fcf_yield": ("metrics", "freeCashFlowYield"),
     "fmp.enterprise_value": ("metrics", "enterpriseValue"),
+    "fmp.graham_number": ("metrics", "grahamNumber"),
+    "fmp.graham_net_net": ("metrics", "grahamNetNet"),
+    "fmp.invested_capital": ("metrics", "investedCapital"),
+    "fmp.working_capital": ("metrics", "workingCapital"),
+    "fmp.income_quality": ("metrics", "incomeQuality"),
+    "fmp.capex_to_revenue": ("metrics", "capexToRevenue"),
+    "fmp.capex_to_depreciation": ("metrics", "capexToDepreciation"),
+    # operating cycle (key-metrics)
+    "fmp.dso": ("metrics", "daysOfSalesOutstanding"),
+    "fmp.dio": ("metrics", "daysOfInventoryOutstanding"),
+    "fmp.dpo": ("metrics", "daysOfPayablesOutstanding"),
+    "fmp.ccc": ("metrics", "cashConversionCycle"),
+    # quality scores (/financial-scores, snapshot)
     "fmp.piotroski": ("scores", "piotroskiScore"),
     "fmp.altman_z": ("scores", "altmanZScore"),
 }

@@ -48,9 +48,12 @@ class FmpSource(ExtendedDataSource):
     def load(self, fields: set[str], *, periods: tuple[int, int] | None = None,
              frequency: str | None = None, entities: list[str] | None = None) -> pl.DataFrame:
         requested = {f for f in fields if f in mapping.PROVIDED_FIELDS}
-        period = _FREQ_TO_PERIOD.get(frequency or "annual", "annual")
         tickers = [str(t).upper() for t in entities] if entities else self.entities()
-        records = asyncio.run(self._aload(tickers, requested, period))
+        if frequency == "daily":  # price-only: one row per trading day from the EOD chart
+            records = asyncio.run(self._aload_daily(tickers, periods))
+        else:
+            period = _FREQ_TO_PERIOD.get(frequency or "annual", "annual")
+            records = asyncio.run(self._aload(tickers, requested, period))
         panel = convert.to_panel(records, requested)
         if periods is not None and panel.height:
             lo, hi = periods
@@ -74,6 +77,21 @@ class FmpSource(ExtendedDataSource):
 
             return CachedClient(client)
         return client
+
+    async def _aload_daily(self, tickers: list[str], periods: tuple[int, int] | None) -> list[dict]:
+        """One row per trading day: dividend-adjusted close for each ticker."""
+        client = self._client()
+        from_date = f"{periods[0]}-01-01" if periods else None
+        async with client:
+            out: list[dict] = []
+            for ticker in tickers:
+                eod = await client.chart.historical_price_dividend_adjusted(
+                    ticker, from_date=from_date) or []
+                for p in eod:
+                    d, v = p.get("date"), p.get("adjClose")
+                    if d and v is not None:
+                        out.append({"entity": ticker, "time": _parse_date(d), mapping.PRICE_FIELD: v})
+            return out
 
     async def _aload(self, tickers: list[str], fields: set[str], period: str) -> list[dict]:
         client = self._client()
@@ -172,7 +190,9 @@ class FmpSource(ExtendedDataSource):
         return [{"entity": ticker, "time": _parse_date(d), **vals} for d, vals in by_date.items()]
 
     # --- extended tier ---
-    def available_fields(self) -> set[str]:
+    def available_fields(self, frequency: str | None = None) -> set[str]:
+        if frequency == "daily":  # statements/ratios/meta have no daily axis
+            return {mapping.PRICE_FIELD}
         return set(mapping.PROVIDED_FIELDS)
 
     def describe_field(self, field: str) -> FieldInfo | None:
@@ -186,7 +206,7 @@ class FmpSource(ExtendedDataSource):
     def capabilities(self) -> Capabilities:
         return Capabilities(
             frequency="annual",
-            frequencies=("annual", "quarterly"),
+            frequencies=("annual", "quarterly", "daily"),
             provides_meta=True,
             provenance="Financial Modeling Prep via aiofmp",
         )
