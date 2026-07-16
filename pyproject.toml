@@ -1,0 +1,56 @@
+[project]
+name = "trail-fmp"
+version = "0.1.0"
+description = "Financial Modeling Prep data source for Trail: dual-frequency statements, ratios, and prices via aiofmp"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Usman Shahid", email = "u.manshahid@gmail.com" }]
+keywords = ["finance", "fmp", "financial-modeling-prep", "trail", "financial-statements", "ratios", "polars"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Financial and Insurance Industry",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Office/Business :: Financial :: Investment",
+    "Operating System :: OS Independent",
+]
+dependencies = [
+    "trail-lang>=0.8",
+    "aiofmp>=1.3",
+    "polars>=1.20",
+]
+
+# Registers `driver: fmp` for trail.yaml once this package is installed.
+[project.entry-points."trail.sources"]
+fmp = "trail_fmp:FmpSource"
+
+# Contributes the fmp.* ratio/metric/score vocabulary to trail's active schema.
+[project.entry-points."trail.schema"]
+fmp = "trail_fmp:SCHEMA_FIELDS"
+
+[project.urls]
+Homepage = "https://github.com/trail-language"
+Repository = "https://github.com/trail-language/trail-fmp"
+Issues = "https://github.com/trail-language/trail-fmp/issues"
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.8"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["trail_fmp"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["live: hits the live FMP API (needs network and FMP_API_KEY)"]
+addopts = "-m 'not live'"

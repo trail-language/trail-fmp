@@ -1,0 +1,35 @@
+"""Assemble per-symbol FMP records into a typed Trail ``(entity, time)`` panel."""
+from __future__ import annotations
+
+import polars as pl
+
+from trail_fmp import mapping
+
+_META_STR = {"meta.sector", "meta.exchange", "meta.country"}  # Utf8
+_META_BOOL = {"meta.is_active"}  # Boolean
+
+
+def _dtype(field: str):
+    if field in _META_STR:
+        return pl.Utf8
+    if field in _META_BOOL:
+        return pl.Boolean
+    return pl.Float64
+
+
+def to_panel(records: list[dict], fields: set[str]) -> pl.DataFrame:
+    """Records are ``{entity, time(datetime), <canonical>: value}`` rows keyed by statement
+    period-end. Returns a panel restricted to the requested provided fields, typed and sorted."""
+    requested = [f for f in sorted(fields) if f in mapping.PROVIDED_FIELDS]
+    if not records:
+        schema = {"entity": pl.Utf8, "time": pl.Datetime("us")}
+        schema.update({f: _dtype(f) for f in requested})
+        return pl.DataFrame(schema=schema)
+
+    df = pl.DataFrame(records)
+    for f in requested:  # a field no symbol carried is still a (null) column
+        if f not in df.columns:
+            df = df.with_columns(pl.lit(None).alias(f))
+    casts = [pl.col("time").cast(pl.Datetime("us"))]
+    casts += [pl.col(f).cast(_dtype(f)) for f in requested]
+    return df.with_columns(casts).select(["entity", "time", *requested]).sort(["entity", "time"])

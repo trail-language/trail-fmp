@@ -1,0 +1,73 @@
+import polars as pl
+import pytest
+
+from trail.config import ConfigError
+from trail.testing import assert_source_conforms
+
+from trail_fmp.source import FmpSource
+
+
+def test_conforms_to_contract(fmp_source):
+    assert_source_conforms(fmp_source, {"income.revenue", "balance.total_assets", "meta.sector"})
+
+
+def test_annual_statements_and_meta(fmp_source):
+    panel = fmp_source.load({
+        "income.revenue", "income.gross_profit", "balance.total_assets", "cash.free_cash_flow",
+        "cash.capex", "meta.sector", "meta.country", "meta.market_cap",
+    })
+    row = panel.filter((pl.col("entity") == "AAA") & (pl.col("time").dt.year() == 2023)).to_dicts()[0]
+    assert row["income.revenue"] == 1000.0
+    assert row["income.gross_profit"] == 400.0
+    assert row["balance.total_assets"] == 2000.0
+    assert row["cash.free_cash_flow"] == 250.0
+    assert row["cash.capex"] == 50.0        # abs of -50
+    assert row["meta.sector"] == "Technology"
+    assert row["meta.country"] == "USA"     # profile "US" -> ISO3
+    assert row["meta.market_cap"] == 5000.0
+
+
+def test_dual_frequency(fmp_source):
+    annual = fmp_source.load({"income.revenue"}, frequency="annual")
+    quarterly = fmp_source.load({"income.revenue"}, frequency="quarterly")
+    assert set(annual["time"].dt.year().to_list()) == {2022, 2023}
+    assert 260.0 in quarterly["income.revenue"].to_list()  # Q3
+    assert quarterly.height == 2
+
+
+def test_fmp_ratios_metrics_and_scores(fmp_source):
+    panel = fmp_source.load({"fmp.gross_margin", "fmp.roe", "fmp.roic", "fmp.piotroski", "fmp.altman_z"})
+    row = panel.filter(pl.col("time").dt.year() == 2023).to_dicts()[0]
+    assert row["fmp.gross_margin"] == 0.4
+    assert row["fmp.roe"] == 0.15
+    assert row["fmp.roic"] == 0.12
+    assert row["fmp.piotroski"] == 7.0   # score broadcast onto the period
+    assert row["fmp.altman_z"] == 3.2
+
+
+def test_price_as_of_period_end(fmp_source):
+    panel = fmp_source.load({"income.revenue", "price.adj_close"})
+    d = {r["time"].year: r for r in panel.iter_rows(named=True)}
+    assert d[2023]["price.adj_close"] == 33.0  # 2023-12-29 as-of 2023-12-31
+    assert d[2022]["price.adj_close"] == 28.0  # 2022-12-30 as-of 2022-12-31
+
+
+def test_capabilities_declares_dual_frequency(fmp_source):
+    caps = fmp_source.capabilities()
+    assert caps.frequency == "annual" and caps.frequencies == ("annual", "quarterly")
+
+
+def test_entities_kwarg_overrides_configured_tickers(fmp_source):
+    panel = fmp_source.load({"income.revenue"}, entities=["bbb"])
+    assert panel["entity"].unique().to_list() == ["BBB"]  # override + uppercased
+
+
+def test_period_bounds_filter(fmp_source):
+    panel = fmp_source.load({"income.revenue"}, periods=(2023, 2023))
+    assert panel["time"].dt.year().unique().to_list() == [2023]
+
+
+def test_api_key_required(monkeypatch):
+    monkeypatch.delenv("FMP_API_KEY", raising=False)
+    with pytest.raises(ConfigError, match="E-FMP-KEY"):
+        FmpSource({"tickers": ["AAA"]})

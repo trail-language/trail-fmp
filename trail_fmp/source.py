@@ -1,0 +1,174 @@
+"""FmpSource: a Trail data source backed by Financial Modeling Prep via aiofmp.
+
+Serves normalized statements (income / balance / cash) at **both** annual and quarterly
+frequency, company-profile meta (incl. ISO3 ``meta.country`` and per-period ``meta.market_cap``),
+dividend-adjusted price sampled at each period-end, and the ``fmp.*`` ratio / metric / score
+vocabulary. aiofmp is async; ``load`` bridges to it with ``asyncio.run``.
+"""
+from __future__ import annotations
+
+import asyncio
+import datetime as dt
+import os
+
+import polars as pl
+
+from trail.config import ConfigError
+from trail.country import to_iso3
+from trail.source import Capabilities, ExtendedDataSource, FieldInfo
+
+from trail_fmp import convert, mapping
+
+_FREQ_TO_PERIOD = {"annual": "annual", "quarterly": "quarter"}
+
+
+def _parse_date(s: str) -> dt.datetime:
+    return dt.datetime.strptime(s[:10], "%Y-%m-%d")
+
+
+class FmpSource(ExtendedDataSource):
+    """Financial Modeling Prep statements, ratios, meta, and prices as a Trail panel."""
+
+    name = "fmp"
+
+    def __init__(self, options: dict | None = None) -> None:
+        super().__init__(options)
+        self.api_key = self.options.get("api_key") or os.environ.get("FMP_API_KEY")
+        if not self.api_key:
+            raise ConfigError(
+                "E-FMP-KEY FMP requires an API key; set options.api_key or FMP_API_KEY"
+            )
+        self.cached = bool(self.options.get("cached", False))
+        self.limit = int(self.options.get("limit", 20))  # periods fetched per statement
+        self._tickers = [str(t).upper() for t in (self.options.get("tickers") or [])]
+        self._universe = self.options.get("universe")
+
+    # --- core tier ---
+    def load(self, fields: set[str], *, periods: tuple[int, int] | None = None,
+             frequency: str | None = None, entities: list[str] | None = None) -> pl.DataFrame:
+        requested = {f for f in fields if f in mapping.PROVIDED_FIELDS}
+        period = _FREQ_TO_PERIOD.get(frequency or "annual", "annual")
+        tickers = [str(t).upper() for t in entities] if entities else self.entities()
+        records = asyncio.run(self._aload(tickers, requested, period))
+        panel = convert.to_panel(records, requested)
+        if periods is not None and panel.height:
+            lo, hi = periods
+            yr = pl.col("time").dt.year()
+            panel = panel.filter((yr >= lo) & (yr <= hi))
+        return panel
+
+    def _client(self):
+        """The aiofmp client (optionally the Parquet-caching wrapper)."""
+        if self.cached:
+            os.environ.setdefault("FMP_API_KEY", self.api_key)
+            os.environ["AIOFMP_CACHED"] = "true"
+            from aiofmp.fmp_client import get_fmp_client
+
+            return get_fmp_client()
+        from aiofmp import FmpClient
+
+        return FmpClient(self.api_key)
+
+    async def _aload(self, tickers: list[str], fields: set[str], period: str) -> list[dict]:
+        client = self._client()
+        async with client:
+            out: list[dict] = []
+            for ticker in tickers:
+                out.extend(await self._load_symbol(client, ticker, fields, period))
+            return out
+
+    async def _load_symbol(self, client, ticker: str, fields: set[str], period: str) -> list[dict]:
+        by_date: dict[str, dict] = {}  # period-end date str -> {canonical: value}
+
+        def cell(date_str, canon, value):
+            if date_str:
+                by_date.setdefault(date_str, {})[canon] = value
+
+        # --- date-keyed: statements ---
+        stmt_api = {
+            "income": client.statements.income_statement,
+            "balance": client.statements.balance_sheet_statement,
+            "cash": client.statements.cash_flow_statement,
+        }
+        for s in mapping.statements_needed(fields):
+            rows = await stmt_api[s](ticker, limit=self.limit, period=period) or []
+            wanted = {f: w for f, (sk, w) in mapping.STATEMENT_FIELDS.items() if f in fields and sk == s}
+            for r in rows:
+                for canon, wire in wanted.items():
+                    v = r.get(wire)
+                    if v is not None and canon in mapping.ABS_FIELDS:
+                        v = abs(v)
+                    cell(r.get("date"), canon, v)
+
+        # --- date-keyed: ratios / key-metrics (+ per-period market cap) ---
+        for ep in mapping.ratio_endpoints_needed(fields) & {"ratios", "metrics"}:
+            rows = await self._ratio_rows(client, ticker, ep, period) or []
+            wanted = {f: w for f, (e, w) in mapping.RATIO_FIELDS.items() if f in fields and e == ep}
+            for r in rows:
+                for canon, wire in wanted.items():
+                    cell(r.get("date"), canon, r.get(wire))
+        if mapping.MARKET_CAP_FIELD in fields:
+            for r in await client.statements.key_metrics(ticker, limit=self.limit, period=period) or []:
+                cell(r.get("date"), mapping.MARKET_CAP_FIELD, r.get("marketCap"))
+
+        # --- snapshot (no date axis of their own): broadcast onto every period-end ---
+        broadcast: dict[str, object] = {}
+        prof_fields = fields & set(mapping.PROFILE_FIELDS)
+        if prof_fields:
+            prof = (await client.company.profile(ticker) or [{}])[0]
+            for canon in prof_fields:
+                val = prof.get(mapping.PROFILE_FIELDS[canon])
+                broadcast[canon] = to_iso3(val) if canon == mapping.COUNTRY_FIELD else val
+        if "scores" in mapping.ratio_endpoints_needed(fields):
+            scores = await client.statements.financial_scores(ticker) or [{}]
+            row = scores[0] if isinstance(scores, list) else scores
+            for canon, (e, wire) in mapping.RATIO_FIELDS.items():
+                if canon in fields and e == "scores":
+                    broadcast[canon] = row.get(wire)
+        for vals in by_date.values():
+            vals.update(broadcast)
+
+        # --- price: dividend-adjusted close as-of each period-end ---
+        if mapping.PRICE_FIELD in fields and by_date:
+            dates = sorted(by_date)
+            eod = await client.chart.historical_price_dividend_adjusted(
+                ticker, from_date=f"{dates[0][:4]}-01-01") or []
+            series = sorted((p["date"], p.get("adjClose")) for p in eod if p.get("adjClose") is not None)
+            for d in dates:
+                asof = None
+                for pdate, pval in series:
+                    if pdate <= d:
+                        asof = pval
+                    else:
+                        break
+                by_date[d][mapping.PRICE_FIELD] = asof
+
+        return [{"entity": ticker, "time": _parse_date(d), **vals} for d, vals in by_date.items()]
+
+    async def _ratio_rows(self, client, ticker: str, endpoint: str, period: str):
+        if endpoint == "ratios":
+            return await client.statements.financial_ratios(ticker, limit=self.limit, period=period)
+        return await client.statements.key_metrics(ticker, limit=self.limit, period=period)
+
+    # --- extended tier ---
+    def available_fields(self) -> set[str]:
+        return set(mapping.PROVIDED_FIELDS)
+
+    def describe_field(self, field: str) -> FieldInfo | None:
+        if field in mapping.PROVIDED_FIELDS:
+            return FieldInfo(field, True, "direct", "FMP")
+        return None
+
+    def entities(self, universe: str | None = None) -> list[str]:
+        return list(self._tickers)
+
+    def capabilities(self) -> Capabilities:
+        return Capabilities(
+            frequency="annual",
+            frequencies=("annual", "quarterly"),
+            provides_meta=True,
+            provenance="Financial Modeling Prep via aiofmp",
+        )
+
+    def close(self) -> None:
+        pass
