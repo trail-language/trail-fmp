@@ -25,3 +25,9 @@ def test_plugin_schema_registers_fmp_namespace():
     assert SCHEMA_FIELDS["fmp.roe"] == "ratio"
     assert SCHEMA_FIELDS["fmp.piotroski"] == "level"
     assert all(k.startswith("fmp.") for k in SCHEMA_FIELDS)
+
+
+def test_unavailable_fields_declared():
+    # every core field is either provided or explicitly declared unavailable (edgar's pattern)
+    assert "price.dividends" in mapping.UNAVAILABLE_FIELDS
+    assert not (mapping.UNAVAILABLE_FIELDS & mapping.PROVIDED_FIELDS)

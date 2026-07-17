@@ -71,6 +71,10 @@ MARKET_CAP_FIELD = "meta.market_cap"  # from key-metrics per period (marketCap)
 
 PRICE_FIELD = "price.adj_close"  # from the dividend-adjusted EOD chart, sampled at period-end
 
+# core fields this source cannot serve (aiofmp has no historical per-share dividends
+# method; the use case is covered by fmp.dividend_yield / fmp.dividend_per_share)
+UNAVAILABLE_FIELDS = {"price.dividends"}
+
 # fmp.* plugin fields -> (endpoint, wire). endpoint in {ratios, metrics, scores}.
 # Wire names verified against live /stable rows (ORCL) 2026-07-17.
 RATIO_FIELDS: dict[str, tuple[str, str]] = {

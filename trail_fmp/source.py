@@ -266,6 +266,9 @@ class FmpSource(ExtendedDataSource):
                              "FMP - CURRENT snapshot broadcast to all periods (not PIT)")
         if field in mapping.PROVIDED_FIELDS:
             return FieldInfo(field, True, "direct", "FMP")
+        if field in mapping.UNAVAILABLE_FIELDS:
+            return FieldInfo(field, False, "unavailable",
+                             "no historical per-share dividends endpoint; see fmp.dividend_per_share")
         return None
 
     def entities(self, universe: str | None = None) -> list[str]:
