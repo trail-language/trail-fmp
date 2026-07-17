@@ -247,3 +247,64 @@ def test_fetches_run_concurrently(monkeypatch):
     assert set(panel["entity"].unique().to_list()) == {"A1", "A2", "A3", "A4"}
     # 16 slow calls x 30ms serial = 480ms; concurrent should be a small multiple of one call
     assert elapsed < 0.25, f"fetches appear serial: {elapsed:.3f}s"
+
+
+# --- PIT: statement-derived fields carry a filing-date alignment coordinate ---
+
+def test_statement_panel_carries_filing_date_coordinate(fmp_source):
+    import datetime as dt
+
+    from trail.source import date_col
+
+    coord = date_col("filing_date")
+    panel = fmp_source.load(LoadRequest(fields=frozenset({"income.revenue"})))
+    assert coord in panel.columns
+    row_2023 = panel.filter(pl.col("time") == dt.datetime(2023, 12, 31)).to_dicts()[0]
+    assert row_2023[coord] == dt.datetime(2024, 2, 9)  # acceptedDate, preferred over filingDate
+    row_2022 = panel.filter(pl.col("time") == dt.datetime(2022, 12, 31)).to_dicts()[0]
+    assert row_2022[coord] == dt.datetime(2023, 2, 10)
+
+
+def test_filing_date_falls_back_and_nulls_when_absent(fmp_source):
+    import datetime as dt
+
+    from trail.source import date_col
+
+    coord = date_col("filing_date")
+    panel = fmp_source.load(LoadRequest(fields=frozenset({"income.revenue"}), frequency="quarterly"))
+    q3 = panel.filter(pl.col("time") == dt.datetime(2023, 9, 30)).to_dicts()[0]
+    assert q3[coord] == dt.datetime(2023, 11, 1)  # no acceptedDate: falls back to filingDate
+    q2 = panel.filter(pl.col("time") == dt.datetime(2023, 6, 30)).to_dicts()[0]
+    assert q2[coord] is None  # neither present: left null (engine coalesces to period-end)
+
+
+def test_ratio_and_metric_fields_inherit_the_statement_filing_date(fmp_source):
+    import datetime as dt
+
+    from trail.source import date_col
+
+    coord = date_col("filing_date")
+    panel = fmp_source.load(LoadRequest(fields=frozenset({"income.revenue", "fmp.gross_margin", "fmp.roe"})))
+    row = panel.filter(pl.col("time") == dt.datetime(2023, 12, 31)).to_dicts()[0]
+    assert row[coord] == dt.datetime(2024, 2, 9)
+    assert row["fmp.gross_margin"] == 0.4
+    assert row["fmp.roe"] == 0.15
+
+
+def test_describe_field_aligns_on_filing_date_for_statement_and_ratio_fields(fmp_source):
+    assert fmp_source.describe_field("income.revenue").aligns_on == "filing_date"
+    assert fmp_source.describe_field("balance.total_assets").aligns_on == "filing_date"
+    assert fmp_source.describe_field("cash.free_cash_flow").aligns_on == "filing_date"
+    assert fmp_source.describe_field("fmp.gross_margin").aligns_on == "filing_date"  # /ratios
+    assert fmp_source.describe_field("fmp.roe").aligns_on == "filing_date"           # key-metrics
+
+
+def test_describe_field_stays_naive_for_snapshot_price_and_meta_fields(fmp_source):
+    assert fmp_source.describe_field("meta.sector").aligns_on is None       # profile snapshot
+    assert fmp_source.describe_field("meta.market_cap").aligns_on is None   # meta.* stays naive
+    assert fmp_source.describe_field("price.adj_close").aligns_on is None   # trade-date sample
+    assert fmp_source.describe_field("fmp.piotroski").aligns_on is None     # scores snapshot
+
+
+def test_capabilities_declares_pit(fmp_source):
+    assert fmp_source.capabilities().pit is True

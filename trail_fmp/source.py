@@ -4,6 +4,13 @@ Serves normalized statements (income / balance / cash) at **both** annual and qu
 frequency, company-profile meta (incl. ISO3 ``meta.country`` and per-period ``meta.market_cap``),
 dividend-adjusted price sampled at each period-end, and the ``fmp.*`` ratio / metric / score
 vocabulary. aiofmp is async; ``load`` bridges to it with ``asyncio.run``.
+
+Statement-derived fields (income/balance/cash and the ratio/metric ``fmp.*`` fields computed
+from them) are point-in-time: the panel carries a ``__date:filing_date`` coordinate (the
+statement's ``acceptedDate``, falling back to ``filingDate``) that ``describe_field`` points
+those fields at via ``aligns_on``, so the PIT engine places each value when it was actually
+knowable rather than at period-end. Snapshot fields (profile meta, ``fmp.*`` scores) and
+``price.adj_close`` stay naive.
 """
 from __future__ import annotations
 
@@ -18,7 +25,7 @@ import polars as pl
 
 from trail.config import ConfigError
 from trail.country import to_iso3
-from trail.source import Capabilities, DataSource, FieldInfo, LoadRequest
+from trail.source import Capabilities, DataSource, FieldInfo, LoadRequest, date_col
 
 from trail_fmp import convert, mapping
 
@@ -28,6 +35,18 @@ _FREQ_TO_PERIOD = {"annual": "annual", "quarterly": "quarter"}
 _SNAPSHOT_FIELDS = set(mapping.PROFILE_FIELDS) | {
     f for f, (e, _) in mapping.RATIO_FIELDS.items() if e == "scores"
 }
+
+# fields placed by filing date (when the value became knowable) rather than period-end:
+# statement line items, and the fmp.* ratio/metric fields computed from them. Excludes the
+# scores endpoint (snapshot, see _SNAPSHOT_FIELDS), price.adj_close (a trade-date sample,
+# naive for now), and meta.* (broadcast/market-observed, not filing-delayed).
+_FILING_DATE_FIELDS = set(mapping.STATEMENT_FIELDS) | {
+    f for f, (e, _) in mapping.RATIO_FIELDS.items() if e in ("ratios", "metrics")
+}
+
+# the alignment coordinate name (see trail.source.date_col) statement-derived fields carry
+_FILING_DATE = "filing_date"
+_FILING_DATE_COL = date_col(_FILING_DATE)
 
 
 class SourceEntityWarning(UserWarning):
@@ -201,11 +220,22 @@ class FmpSource(DataSource):
         for s in stmts_needed:
             wanted = {f: w for f, (sk, w) in mapping.STATEMENT_FIELDS.items() if f in fields and sk == s}
             for r in got[("stmt", s)] or []:
+                d = r.get("date")
                 for canon, wire in wanted.items():
                     v = r.get(wire)
                     if v is not None and canon in mapping.ABS_FIELDS:
                         v = abs(v)
-                    cell(r.get("date"), canon, v)
+                    cell(d, canon, v)
+                # filing coordinate: when the period's values became knowable (acceptedDate
+                # preferred - it's the exact SEC-acceptance timestamp; filingDate as fallback).
+                # Left unset (null) when the statement carries neither - the PIT engine
+                # coalesces a null coordinate to period-end. First statement to report it wins
+                # (income/balance/cash of the same filing agree in practice).
+                fd = r.get("acceptedDate") or r.get("filingDate")
+                if fd and d:
+                    row = by_date.setdefault(d, {})
+                    if _FILING_DATE_COL not in row:
+                        row[_FILING_DATE_COL] = _parse_date(fd)
         on_grid = not stmts_needed  # ratios may create rows only when no statement anchors them
 
         # --- date-keyed: ratios + key-metrics (metrics also serves per-period market cap) ---
@@ -265,7 +295,8 @@ class FmpSource(DataSource):
             return FieldInfo(field, True, "direct",
                              "FMP - CURRENT snapshot broadcast to all periods (not PIT)")
         if field in mapping.PROVIDED_FIELDS:
-            return FieldInfo(field, True, "direct", "FMP")
+            aligns_on = _FILING_DATE if field in _FILING_DATE_FIELDS else None
+            return FieldInfo(field, True, "direct", "FMP", aligns_on=aligns_on)
         if field in mapping.UNAVAILABLE_FIELDS:
             return FieldInfo(field, False, "unavailable",
                              "no historical per-share dividends endpoint; see fmp.dividend_per_share")
@@ -280,6 +311,7 @@ class FmpSource(DataSource):
             frequencies=("annual", "quarterly", "daily"),
             provides_meta=True,
             provenance="Financial Modeling Prep via aiofmp",
+            pit=True,
         )
 
     def close(self) -> None:
