@@ -17,13 +17,41 @@ model growth at quarterly {
 
 ## Provides
 
-- **Statements** (annual + quarterly): `income.*`, `balance.*`, `cash.*`.
-- **Meta**: `meta.sector`, `meta.exchange`, `meta.market_cap`, `meta.is_active`, and
-  `meta.country` (normalized to ISO3, so it bridges to country-keyed sources like GMD).
-- **Price**: `price.adj_close` (dividend-adjusted, sampled at each period-end).
-- **`fmp.*`** ratios / metrics / scores: `fmp.roe`, `fmp.roic`, `fmp.gross_margin`,
-  `fmp.net_margin`, `fmp.current_ratio`, `fmp.debt_to_equity`, `fmp.ev_to_sales`,
-  `fmp.fcf_yield`, `fmp.enterprise_value`, `fmp.piotroski`, `fmp.altman_z`.
+- **Statements** (annual + quarterly, 39 fields):
+  - `income.*`: revenue, cogs, gross_profit, operating_income, net_income, interest_expense,
+    income_tax_expense, income_before_tax, eps_diluted, weighted_average_shares_diluted,
+    weighted_average_shares, ebitda, depreciation_amortization, sga
+  - `balance.*`: total_assets, current_assets, current_liabilities, total_liabilities,
+    long_term_debt, total_debt, total_equity, retained_earnings, accounts_receivable, inventory,
+    accounts_payable, net_fixed_assets, cash_and_equivalents, cash_and_short_term_investments,
+    minority_interest, common_stock, goodwill
+  - `cash.*`: cfo, capex, free_cash_flow, stock_issued, cfi, cff, net_change_in_cash,
+    dividends_paid (`capex` and `dividends_paid` are normalized to positive magnitudes)
+- **Meta**: `meta.sector`, `meta.exchange`, `meta.is_active`, `meta.country` are a **current
+  snapshot** broadcast onto every period; `meta.country` is normalized to ISO3, so it bridges to
+  country-keyed sources like `trail-gmd`. `meta.market_cap` is real per-period data from
+  key-metrics (naive placement - not filing-lag-adjusted).
+- **Price**: `price.adj_close` - dividend-adjusted close, sampled at each period-end for
+  statement frequencies, or one row per trading day at `daily`.
+- **`fmp.*`** ratio / metric / score vocabulary (49 fields):
+  - margins & profitability: `gross_margin`, `net_margin`, `ebit_margin`, `ebitda_margin`,
+    `operating_margin`, `pretax_margin`, `effective_tax_rate`
+  - liquidity & leverage: `current_ratio`, `quick_ratio`, `cash_ratio`, `debt_to_equity`,
+    `debt_to_assets`, `financial_leverage`, `interest_coverage`
+  - turnover: `asset_turnover`, `inventory_turnover`, `receivables_turnover`, `payables_turnover`
+  - price multiples & dividends: `pe`, `pb`, `ps`, `price_to_fcf`, `peg`, `dividend_yield`,
+    `dividend_per_share`, `payout_ratio`
+  - returns & valuation: `roe`, `roa`, `roic`, `roce`, `earnings_yield`, `ev_to_sales`,
+    `ev_to_ebitda`, `ev_to_fcf`, `fcf_yield`, `enterprise_value`, `graham_number`,
+    `graham_net_net`, `invested_capital`, `working_capital`, `income_quality`,
+    `capex_to_revenue`, `capex_to_depreciation`
+  - operating cycle: `dso`, `dio`, `dpo`, `ccc`
+  - quality scores (current snapshot): `piotroski`, `altman_z`
+- **Entity dimension**: `entity` (tickers) - a plain entity-keyed source.
+- **Frequencies**: `annual`, `quarterly` for statements/ratios/meta; `daily` for `price.adj_close`
+  only (statements/ratios/meta have no daily axis).
+- **Unavailable**: `price.dividends` - aiofmp has no historical per-share dividends endpoint; use
+  `fmp.dividend_yield` / `fmp.dividend_per_share` instead.
 
 ## Configure
 
@@ -41,10 +69,41 @@ precedence:
   default: [fmp]
 ```
 
-An API key is required (`options.api_key` or `FMP_API_KEY`), else `E-FMP-KEY`.
+## Options
+
+| Option | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `api_key` | str | *(required)* | FMP API key; falls back to the `FMP_API_KEY` env var. Missing both raises `E-FMP-KEY`. |
+| `tickers` | list[str] | `[]` | The fetch universe (uppercased). A model's own universe (via `request.entities`) scopes a given load regardless of this setting. |
+| `universe` | str | `None` | Named-universe fallback. Accepted for parity with other sources but not currently consulted by this source's `entities()` - only `tickers` scopes the fetch today. |
+| `cached` | bool | `false` | Wrap the client in aiofmp's `CachedClient` (Parquet-backed) to avoid refetching across runs. |
+| `cache_dir` | str | aiofmp's default | Parquet cache location, passed to `ParquetStorage`. Only read when `cached: true`. |
+| `limit` | int | `20` | Periods fetched per statement endpoint. Auto-expanded (with margin) to cover a requested period window, so it's never silently truncated. |
+| `requests_per_minute` | int | `None` (aiofmp's default) | Caps the request rate against FMP, to avoid 429s when many tickers are fetched concurrently. |
+| `pit` | str | `None` | Set to `naive` to disable point-in-time placement for this source - every field falls back to period-end. |
+
+## Point-in-time
+
+Statement fields (`income.*`, `balance.*`, `cash.*`) and the `fmp.*` ratio/metric fields computed
+from them (the `ratios` and `metrics` endpoints) carry a `__date:filing_date` coordinate - taken
+from the statement's `acceptedDate`, falling back to `filingDate` - so the PIT engine places each
+value by when it was actually knowable (lookahead-safe) rather than at period-end.
+
+Snapshot fields (`meta.*` profile fields and the `fmp.*` quality scores) and `price.adj_close`
+stay naive (period-end). Set `options.pit: naive` to disable PIT placement for this source
+entirely.
+
+Querying `fmp.*` ratio/metric fields **without** any statement field alongside them loses the
+filing-date coordinate (only the statement loop attaches it) and falls back to naive placement -
+include a statement field in the same query to get lookahead-safe placement for those `fmp.*`
+fields too.
 
 ## Notes
 
-- `meta.*` and the `fmp.*` scores are current snapshots broadcast onto each period.
+- `meta.*` (profile) and the `fmp.*` quality scores are current snapshots broadcast onto each
+  period - not point-in-time series.
 - Some balance/cash-flow wire names follow the standard FMP `/stable` spelling; if a field
   returns null across the board, verify it against a live pull (`pytest -m live`).
+- A ticker that fails to load (paywalled endpoint, delisted symbol, transient error) is skipped
+  with a warning rather than aborting the whole panel, unless every ticker fails or the error is
+  auth/config-class.
