@@ -18,7 +18,7 @@ import polars as pl
 
 from trail.config import ConfigError
 from trail.country import to_iso3
-from trail.source import Capabilities, ExtendedDataSource, FieldInfo
+from trail.source import Capabilities, DataSource, FieldInfo, LoadRequest
 
 from trail_fmp import convert, mapping
 
@@ -49,7 +49,7 @@ def _run(coro):
         return ex.submit(asyncio.run, coro).result()
 
 
-class FmpSource(ExtendedDataSource):
+class FmpSource(DataSource):
     """Financial Modeling Prep statements, ratios, meta, and prices as a Trail panel."""
 
     name = "fmp"
@@ -70,10 +70,10 @@ class FmpSource(ExtendedDataSource):
         self._universe = self.options.get("universe")
 
     # --- core tier ---
-    def load(self, fields: set[str], *, periods: tuple[int, int] | None = None,
-             frequency: str | None = None, entities: list[str] | None = None) -> pl.DataFrame:
+    def load(self, request: LoadRequest) -> pl.DataFrame:
+        fields, periods, frequency = request.fields, request.periods, request.frequency
         requested = {f for f in fields if f in mapping.PROVIDED_FIELDS}
-        tickers = [str(t).upper() for t in entities] if entities else self.entities()
+        tickers = [str(t).upper() for t in request.entities] if request.entities else self.entities()
         if frequency == "daily":  # price-only: one row per trading day from the EOD chart
             records = _run(self._aload_daily(tickers, periods))
         else:
