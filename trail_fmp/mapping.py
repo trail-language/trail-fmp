@@ -31,6 +31,7 @@ STATEMENT_FIELDS: dict[str, tuple[str, str]] = {
     "income.sga": ("income", "sellingGeneralAndAdministrativeExpenses"),
     "balance.total_assets": ("balance", "totalAssets"),
     "balance.current_assets": ("balance", "totalCurrentAssets"),
+    "balance.other_current_assets": ("balance", "otherCurrentAssets"),
     "balance.current_liabilities": ("balance", "totalCurrentLiabilities"),
     "balance.total_liabilities": ("balance", "totalLiabilities"),
     "balance.long_term_debt": ("balance", "longTermDebt"),
