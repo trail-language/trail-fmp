@@ -3,6 +3,7 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:   # manual fallback (also forces GitHub to (re)register this workflow)
 
 jobs:
   build:
