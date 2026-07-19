@@ -19,7 +19,7 @@ classifiers = [
     "Operating System :: OS Independent",
 ]
 dependencies = [
-    "trail-lang>=0.9",
+    "trail-lang>=0.13",
     "aiofmp>=1.3",
     "polars>=1.20",
 ]
