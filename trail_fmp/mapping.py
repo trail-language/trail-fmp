@@ -151,3 +151,46 @@ def statements_needed(fields: set[str]) -> set[str]:
 def ratio_endpoints_needed(fields: set[str]) -> set[str]:
     """Which of {ratios, metrics, scores} endpoints the requested fmp.* fields require."""
     return {RATIO_FIELDS[f][0] for f in fields if f in RATIO_FIELDS}
+
+
+# --- source namespace (Approach X) --------------------------------------------------------------
+# Domain data (statement line items + price) is owned by the `fmp` namespace; the ratio/metric/score
+# extras are already `fmp.*`; `meta.*` stays shared (it carries `meta.country`, the cross-source bridge
+# key, and `meta.market_cap`). Internal resolution keeps the canonical income/balance/cash/price names;
+# these translate only at the source boundary (available_fields / load output / describe).
+NS = "fmp"
+
+
+def external(field: str) -> str:
+    """Boundary name: `income.revenue` -> `fmp.revenue`, `price.adj_close` -> `fmp.adj_close`;
+    `fmp.*` extras and `meta.*` are unchanged."""
+    if field.startswith("meta.") or field.startswith(f"{NS}."):
+        return field
+    return f"{NS}.{field.split('.', 1)[1]}"
+
+
+_EXT_TO_INT: dict[str, str] = {external(f): f for f in PROVIDED_FIELDS}
+
+
+def to_internal(field: str) -> str | None:
+    """Internal canonical name for an external field, or None if this source does not provide it."""
+    return _EXT_TO_INT.get(field)
+
+
+def kind_of(field: str) -> str:
+    """Kind for a provided statement/price (internal) field - the source declares its own kinds under
+    Approach X. income->flow (eps per_share, share-counts stock); balance->stock; cash->flow; price->price."""
+    domain, leaf = field.split(".", 1)
+    if domain == "price":
+        return "price"
+    if domain == "balance":
+        return "stock"
+    if domain == "cash":
+        return "flow"
+    if domain == "income":
+        if leaf == "eps_diluted":
+            return "per_share"
+        if leaf.startswith("weighted_average_shares"):
+            return "stock"
+        return "flow"
+    return "meta"

@@ -10,8 +10,8 @@ from trail.sources import load_panel_for
 def test_frequency_qualified_model_runs(fmp_config):
     prog = prepare(
         "model m at quarterly {\n"
-        "  export q_rev = quarterly.income.revenue\n"
-        "  export a_rev = annual.income.revenue\n"
+        "  export q_rev = quarterly.fmp.revenue\n"
+        "  export a_rev = annual.fmp.revenue\n"
         "  export roe = fmp.roe\n"
         "}"
     )
