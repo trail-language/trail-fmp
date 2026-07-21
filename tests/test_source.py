@@ -9,30 +9,30 @@ from trail_fmp.source import FmpSource
 
 
 def test_conforms_to_contract(fmp_source):
-    assert_source_conforms(fmp_source, {"income.revenue", "balance.total_assets", "meta.sector"})
+    assert_source_conforms(fmp_source, {"fmp.revenue", "fmp.total_assets", "meta.sector"})
 
 
 def test_annual_statements_and_meta(fmp_source):
     panel = fmp_source.load(LoadRequest(fields=frozenset({
-        "income.revenue", "income.gross_profit", "balance.total_assets", "cash.free_cash_flow",
-        "cash.capex", "meta.sector", "meta.country", "meta.market_cap",
+        "fmp.revenue", "fmp.gross_profit", "fmp.total_assets", "fmp.free_cash_flow",
+        "fmp.capex", "meta.sector", "meta.country", "meta.market_cap",
     })))
     row = panel.filter((pl.col("entity") == "AAA") & (pl.col("time").dt.year() == 2023)).to_dicts()[0]
-    assert row["income.revenue"] == 1000.0
-    assert row["income.gross_profit"] == 400.0
-    assert row["balance.total_assets"] == 2000.0
-    assert row["cash.free_cash_flow"] == 250.0
-    assert row["cash.capex"] == 50.0        # abs of -50
+    assert row["fmp.revenue"] == 1000.0
+    assert row["fmp.gross_profit"] == 400.0
+    assert row["fmp.total_assets"] == 2000.0
+    assert row["fmp.free_cash_flow"] == 250.0
+    assert row["fmp.capex"] == 50.0        # abs of -50
     assert row["meta.sector"] == "Technology"
     assert row["meta.country"] == "USA"     # profile "US" -> ISO3
     assert row["meta.market_cap"] == 5000.0
 
 
 def test_dual_frequency(fmp_source):
-    annual = fmp_source.load(LoadRequest(fields=frozenset({"income.revenue"}), frequency="annual"))
-    quarterly = fmp_source.load(LoadRequest(fields=frozenset({"income.revenue"}), frequency="quarterly"))
+    annual = fmp_source.load(LoadRequest(fields=frozenset({"fmp.revenue"}), frequency="annual"))
+    quarterly = fmp_source.load(LoadRequest(fields=frozenset({"fmp.revenue"}), frequency="quarterly"))
     assert set(annual["time"].dt.year().to_list()) == {2022, 2023}
-    assert 260.0 in quarterly["income.revenue"].to_list()  # Q3
+    assert 260.0 in quarterly["fmp.revenue"].to_list()  # Q3
     assert quarterly.height == 2
 
 
@@ -47,10 +47,10 @@ def test_fmp_ratios_metrics_and_scores(fmp_source):
 
 
 def test_price_as_of_period_end(fmp_source):
-    panel = fmp_source.load(LoadRequest(fields=frozenset({"income.revenue", "price.adj_close"})))
+    panel = fmp_source.load(LoadRequest(fields=frozenset({"fmp.revenue", "fmp.adj_close"})))
     d = {r["time"].year: r for r in panel.iter_rows(named=True)}
-    assert d[2023]["price.adj_close"] == 33.0  # 2023-12-29 as-of 2023-12-31
-    assert d[2022]["price.adj_close"] == 28.0  # 2022-12-30 as-of 2022-12-31
+    assert d[2023]["fmp.adj_close"] == 33.0  # 2023-12-29 as-of 2023-12-31
+    assert d[2022]["fmp.adj_close"] == 28.0  # 2022-12-30 as-of 2022-12-31
 
 
 def test_capabilities_declares_three_frequencies(fmp_source):
@@ -60,18 +60,18 @@ def test_capabilities_declares_three_frequencies(fmp_source):
 
 def test_new_statement_fields(fmp_source):
     panel = fmp_source.load(LoadRequest(fields=frozenset({
-        "income.ebitda", "income.depreciation_amortization", "income.sga",
-        "balance.net_fixed_assets", "balance.goodwill", "balance.minority_interest",
-        "cash.cfi", "cash.cff", "cash.net_change_in_cash", "cash.dividends_paid",
+        "fmp.ebitda", "fmp.depreciation_amortization", "fmp.sga",
+        "fmp.net_fixed_assets", "fmp.goodwill", "fmp.minority_interest",
+        "fmp.cfi", "fmp.cff", "fmp.net_change_in_cash", "fmp.dividends_paid",
     })))
     row = panel.filter(pl.col("time").dt.year() == 2023).to_dicts()[0]
-    assert row["income.ebitda"] == 240.0
-    assert row["income.depreciation_amortization"] == 40.0
-    assert row["balance.net_fixed_assets"] == 900.0
-    assert row["balance.goodwill"] == 400.0
-    assert row["cash.cfi"] == -120.0            # signed flow, NOT abs-normalized
-    assert row["cash.net_change_in_cash"] == 100.0
-    assert row["cash.dividends_paid"] == 60.0   # abs of -60 (outflow magnitude, like capex)
+    assert row["fmp.ebitda"] == 240.0
+    assert row["fmp.depreciation_amortization"] == 40.0
+    assert row["fmp.net_fixed_assets"] == 900.0
+    assert row["fmp.goodwill"] == 400.0
+    assert row["fmp.cfi"] == -120.0            # signed flow, NOT abs-normalized
+    assert row["fmp.net_change_in_cash"] == 100.0
+    assert row["fmp.dividends_paid"] == 60.0   # abs of -60 (outflow magnitude, like capex)
 
 
 def test_expanded_fmp_ratios(fmp_source):
@@ -87,20 +87,20 @@ def test_expanded_fmp_ratios(fmp_source):
 
 
 def test_daily_frequency_serves_price_only(fmp_source):
-    assert fmp_source.available_fields(frequency="daily") == {"price.adj_close"}
-    assert "income.revenue" in fmp_source.available_fields()  # default unchanged
-    panel = fmp_source.load(LoadRequest(fields=frozenset({"price.adj_close"}), frequency="daily"))
+    assert fmp_source.available_fields(frequency="daily") == {"fmp.adj_close"}
+    assert "fmp.revenue" in fmp_source.available_fields()  # default unchanged
+    panel = fmp_source.load(LoadRequest(fields=frozenset({"fmp.adj_close"}), frequency="daily"))
     assert panel.height == 3  # one row per trading day in the fake EOD series
-    assert panel["price.adj_close"].to_list() == [28.0, 30.0, 33.0]  # sorted by time
+    assert panel["fmp.adj_close"].to_list() == [28.0, 30.0, 33.0]  # sorted by time
 
 
 def test_entities_kwarg_overrides_configured_tickers(fmp_source):
-    panel = fmp_source.load(LoadRequest(fields=frozenset({"income.revenue"}), entities=("bbb",)))
+    panel = fmp_source.load(LoadRequest(fields=frozenset({"fmp.revenue"}), entities=("bbb",)))
     assert panel["entity"].unique().to_list() == ["BBB"]  # override + uppercased
 
 
 def test_period_bounds_filter(fmp_source):
-    panel = fmp_source.load(LoadRequest(fields=frozenset({"income.revenue"}), periods=(2023, 2023)))
+    panel = fmp_source.load(LoadRequest(fields=frozenset({"fmp.revenue"}), periods=(2023, 2023)))
     assert panel["time"].dt.year().unique().to_list() == [2023]
 
 
@@ -116,7 +116,7 @@ def test_off_grid_ratio_date_does_not_mint_a_row(fmp_source, monkeypatch):
 
     # a ratio dated off the statement grid must not create a spurious partial row
     monkeypatch.setitem(conftest._RATIOS, "annual", [{"date": "2023-11-15", "grossProfitMargin": 0.99}])
-    panel = fmp_source.load(LoadRequest(fields=frozenset({"income.revenue", "fmp.gross_margin"})))
+    panel = fmp_source.load(LoadRequest(fields=frozenset({"fmp.revenue", "fmp.gross_margin"})))
     assert set(panel["time"].dt.year().to_list()) == {2022, 2023}  # only the statement dates
     assert panel["fmp.gross_margin"].to_list() == [None, None]     # off-grid ratio dropped
 
@@ -134,6 +134,8 @@ def test_late_appearing_field_survives_schema_inference():
 
     from trail_fmp import convert
 
+    # convert.to_panel operates on INTERNAL canonical names (it filters against mapping.PROVIDED_FIELDS
+    # before the source boundary translates to fmp.*), so this low-level test uses income.* directly.
     records = [{"entity": f"T{i}", "time": dt.datetime(2020, 1, 1), "income.revenue": 1.0}
                for i in range(110)]
     records.append({"entity": "LATE", "time": dt.datetime(2020, 1, 1),
@@ -162,13 +164,13 @@ def test_one_failing_ticker_degrades_with_warning(monkeypatch):
     src = FmpSource({"api_key": "k", "tickers": ["AAA", "BAD"]})
     monkeypatch.setattr(FmpSource, "_client", lambda self: _FlakyClient())
     with pytest.warns(SourceEntityWarning, match="skipped BAD"):
-        panel = src.load(LoadRequest(fields=frozenset({"income.revenue"})))
+        panel = src.load(LoadRequest(fields=frozenset({"fmp.revenue"})))
     assert set(panel["entity"].unique().to_list()) == {"AAA"}  # BAD skipped, AAA intact
 
     src_all_bad = FmpSource({"api_key": "k", "tickers": ["BAD"]})
     monkeypatch.setattr(FmpSource, "_client", lambda self: _FlakyClient())
     with pytest.raises(RuntimeError, match="boom"):  # every entity failed: surface the cause
-        src_all_bad.load(LoadRequest(fields=frozenset({"income.revenue"})))
+        src_all_bad.load(LoadRequest(fields=frozenset({"fmp.revenue"})))
 
 
 def test_load_works_inside_running_event_loop(fmp_source):
@@ -176,7 +178,7 @@ def test_load_works_inside_running_event_loop(fmp_source):
     import asyncio
 
     async def main():
-        return fmp_source.load(LoadRequest(fields=frozenset({"income.revenue"})))
+        return fmp_source.load(LoadRequest(fields=frozenset({"fmp.revenue"})))
 
     panel = asyncio.run(main())
     assert panel.height >= 1
@@ -199,7 +201,7 @@ def test_limit_derived_from_periods(monkeypatch):
 
     src = FmpSource({"api_key": "k", "tickers": ["AAA"], "limit": 20})
     monkeypatch.setattr(FmpSource, "_client", lambda self: _RecClient())
-    src.load(LoadRequest(fields=frozenset({"income.revenue"}), periods=(2020, 2023)))
+    src.load(LoadRequest(fields=frozenset({"fmp.revenue"}), periods=(2020, 2023)))
     assert seen["limit"] == 6  # 4-year span + 2 margin, annual
 
 
@@ -242,7 +244,7 @@ def test_fetches_run_concurrently(monkeypatch):
     src = FmpSource({"api_key": "k", "tickers": ["A1", "A2", "A3", "A4"]})
     monkeypatch.setattr(FmpSource, "_client", lambda self: _SlowClient())
     t0 = time.perf_counter()
-    panel = src.load(LoadRequest(fields=frozenset({"income.revenue", "balance.total_assets", "cash.cfo", "fmp.gross_margin"})))
+    panel = src.load(LoadRequest(fields=frozenset({"fmp.revenue", "fmp.total_assets", "fmp.cfo", "fmp.gross_margin"})))
     elapsed = time.perf_counter() - t0
     assert set(panel["entity"].unique().to_list()) == {"A1", "A2", "A3", "A4"}
     # 16 slow calls x 30ms serial = 480ms; concurrent should be a small multiple of one call
@@ -257,7 +259,7 @@ def test_statement_panel_carries_filing_date_coordinate(fmp_source):
     from trail.source import date_col
 
     coord = date_col("filing_date")
-    panel = fmp_source.load(LoadRequest(fields=frozenset({"income.revenue"})))
+    panel = fmp_source.load(LoadRequest(fields=frozenset({"fmp.revenue"})))
     assert coord in panel.columns
     row_2023 = panel.filter(pl.col("time") == dt.datetime(2023, 12, 31)).to_dicts()[0]
     assert row_2023[coord] == dt.datetime(2024, 2, 9)  # acceptedDate, preferred over filingDate
@@ -271,7 +273,7 @@ def test_filing_date_falls_back_and_nulls_when_absent(fmp_source):
     from trail.source import date_col
 
     coord = date_col("filing_date")
-    panel = fmp_source.load(LoadRequest(fields=frozenset({"income.revenue"}), frequency="quarterly"))
+    panel = fmp_source.load(LoadRequest(fields=frozenset({"fmp.revenue"}), frequency="quarterly"))
     q3 = panel.filter(pl.col("time") == dt.datetime(2023, 9, 30)).to_dicts()[0]
     assert q3[coord] == dt.datetime(2023, 11, 1)  # no acceptedDate: falls back to filingDate
     q2 = panel.filter(pl.col("time") == dt.datetime(2023, 6, 30)).to_dicts()[0]
@@ -284,7 +286,7 @@ def test_ratio_and_metric_fields_inherit_the_statement_filing_date(fmp_source):
     from trail.source import date_col
 
     coord = date_col("filing_date")
-    panel = fmp_source.load(LoadRequest(fields=frozenset({"income.revenue", "fmp.gross_margin", "fmp.roe"})))
+    panel = fmp_source.load(LoadRequest(fields=frozenset({"fmp.revenue", "fmp.gross_margin", "fmp.roe"})))
     row = panel.filter(pl.col("time") == dt.datetime(2023, 12, 31)).to_dicts()[0]
     assert row[coord] == dt.datetime(2024, 2, 9)
     assert row["fmp.gross_margin"] == 0.4
@@ -292,9 +294,9 @@ def test_ratio_and_metric_fields_inherit_the_statement_filing_date(fmp_source):
 
 
 def test_describe_field_aligns_on_filing_date_for_statement_and_ratio_fields(fmp_source):
-    assert fmp_source.describe_field("income.revenue").aligns_on == "filing_date"
-    assert fmp_source.describe_field("balance.total_assets").aligns_on == "filing_date"
-    assert fmp_source.describe_field("cash.free_cash_flow").aligns_on == "filing_date"
+    assert fmp_source.describe_field("fmp.revenue").aligns_on == "filing_date"
+    assert fmp_source.describe_field("fmp.total_assets").aligns_on == "filing_date"
+    assert fmp_source.describe_field("fmp.free_cash_flow").aligns_on == "filing_date"
     assert fmp_source.describe_field("fmp.gross_margin").aligns_on == "filing_date"  # /ratios
     assert fmp_source.describe_field("fmp.roe").aligns_on == "filing_date"           # key-metrics
 
@@ -302,7 +304,7 @@ def test_describe_field_aligns_on_filing_date_for_statement_and_ratio_fields(fmp
 def test_describe_field_stays_naive_for_snapshot_price_and_meta_fields(fmp_source):
     assert fmp_source.describe_field("meta.sector").aligns_on is None       # profile snapshot
     assert fmp_source.describe_field("meta.market_cap").aligns_on is None   # meta.* stays naive
-    assert fmp_source.describe_field("price.adj_close").aligns_on is None   # trade-date sample
+    assert fmp_source.describe_field("fmp.adj_close").aligns_on is None   # trade-date sample
     assert fmp_source.describe_field("fmp.piotroski").aligns_on is None     # scores snapshot
 
 

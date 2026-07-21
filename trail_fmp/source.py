@@ -90,8 +90,9 @@ class FmpSource(DataSource):
 
     # --- core tier ---
     def load(self, request: LoadRequest) -> pl.DataFrame:
-        fields, periods, frequency = request.fields, request.periods, request.frequency
-        requested = {f for f in fields if f in mapping.PROVIDED_FIELDS}
+        periods, frequency = request.periods, request.frequency
+        # request.fields arrive as external names (fmp.*, meta.*); resolve on internal names.
+        requested = {i for f in request.fields if (i := mapping.to_internal(f)) is not None}
         tickers = [str(t).upper() for t in request.entities] if request.entities else self.entities()
         if frequency == "daily":  # price-only: one row per trading day from the EOD chart
             records = _run(self._aload_daily(tickers, periods))
@@ -109,7 +110,10 @@ class FmpSource(DataSource):
             lo, hi = periods
             yr = pl.col("time").dt.year()
             panel = panel.filter((yr >= lo) & (yr <= hi))
-        return panel
+        # emit statement/price columns under the `fmp.*` namespace; fmp.* extras / meta.* pass through.
+        renames = {c: mapping.external(c) for c in panel.columns
+                   if c in mapping.PROVIDED_FIELDS and mapping.external(c) != c}
+        return panel.rename(renames) if renames else panel
 
     def _client(self):
         """A fresh aiofmp client per load (optionally wrapped in the Parquet cache).
@@ -287,15 +291,16 @@ class FmpSource(DataSource):
     # --- extended tier ---
     def available_fields(self, frequency: str | None = None) -> set[str]:
         if frequency == "daily":  # statements/ratios/meta have no daily axis
-            return {mapping.PRICE_FIELD}
-        return set(mapping.PROVIDED_FIELDS)
+            return {mapping.external(mapping.PRICE_FIELD)}
+        return {mapping.external(f) for f in mapping.PROVIDED_FIELDS}
 
     def describe_field(self, field: str) -> FieldInfo | None:
-        if field in _SNAPSHOT_FIELDS:
+        internal = mapping.to_internal(field)  # external -> internal (fmp.revenue -> income.revenue)
+        if internal in _SNAPSHOT_FIELDS:
             return FieldInfo(field, True, "direct",
                              "FMP - CURRENT snapshot broadcast to all periods (not PIT)")
-        if field in mapping.PROVIDED_FIELDS:
-            aligns_on = _FILING_DATE if field in _FILING_DATE_FIELDS else None
+        if internal is not None:
+            aligns_on = _FILING_DATE if internal in _FILING_DATE_FIELDS else None
             return FieldInfo(field, True, "direct", "FMP", aligns_on=aligns_on)
         if field in mapping.UNAVAILABLE_FIELDS:
             return FieldInfo(field, False, "unavailable",

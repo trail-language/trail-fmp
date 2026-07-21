@@ -1,14 +1,17 @@
 """The fmp.* field vocabulary contributed to Trail's active schema.
 
 `SCHEMA_FIELDS` maps dotted trail column -> kind, registered via the `trail.schema` entry
-point. These are the ratio / key-metric / financial-score fields FMP derives (plain
-statement line items map onto Trail's core income.*/balance.*/cash.* and need no plugin).
+point. Under Approach X the fmp source OWNS its namespace: statement line items + price are
+declared here as `fmp.*` (derived from `mapping`), alongside the ratio / key-metric / score
+extras. `meta.*` stays shared and is not declared here.
 
 Kinds: dimensionless ratios/margins/yields/turnovers are `ratio` (mean on downsample);
 currency amounts, day-counts, and discrete scores are `level` (last); per-share amounts
 are `per_share`.
 """
 from __future__ import annotations
+
+from trail_fmp.mapping import PRICE_FIELD, STATEMENT_FIELDS, external, kind_of
 
 _RATIO = [
     "gross_margin", "net_margin", "ebit_margin", "ebitda_margin", "operating_margin",
@@ -28,7 +31,11 @@ _LEVEL = [
 _PER_SHARE = ["dividend_per_share"]
 
 SCHEMA_FIELDS: dict[str, str] = (
-    {f"fmp.{f}": "ratio" for f in _RATIO}
+    # statement line items + price, now owned by the fmp.* namespace (Approach X)
+    {external(f): kind_of(f) for f in STATEMENT_FIELDS}
+    | {external(PRICE_FIELD): kind_of(PRICE_FIELD)}
+    # derived ratio / key-metric / score extras
+    | {f"fmp.{f}": "ratio" for f in _RATIO}
     | {f"fmp.{f}": "level" for f in _LEVEL}
     | {f"fmp.{f}": "per_share" for f in _PER_SHARE}
 )
