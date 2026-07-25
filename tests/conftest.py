@@ -95,11 +95,37 @@ class _Chart:
         return _PRICE
 
 
+class _Directory:
+    async def financial_symbols(self):
+        FakeClient.universe_calls += 1
+        # a null symbol and a lowercase one: both must be handled
+        return [{"symbol": "BBB"}, {"symbol": "aaa"}, {"symbol": None}]
+
+
+class _Search:
+    """Screener stand-in: per-exchange results that deliberately overlap."""
+
+    _BY_EXCHANGE = {
+        "NASDAQ": ["CCC", "AAA"],
+        "NYSE": ["AAA", "DDD"],   # AAA is on both -> exercises de-duplication
+    }
+
+    async def screener(self, **kwargs):
+        FakeClient.universe_calls += 1
+        FakeClient.screener_kwargs.append(kwargs)
+        return [{"symbol": s} for s in self._BY_EXCHANGE.get(kwargs.get("exchange"), ["ZZZ"])]
+
+
 class FakeClient:
+    universe_calls = 0                  # class-level: _client() returns a fresh instance per call
+    screener_kwargs: list[dict] = []
+
     def __init__(self):
         self.statements = _Statements()
         self.company = _Company()
         self.chart = _Chart()
+        self.directory = _Directory()
+        self.search = _Search()
 
     async def __aenter__(self):
         return self
