@@ -18,7 +18,10 @@ import asyncio
 import bisect
 import concurrent.futures
 import datetime as dt
+import hashlib
+import json
 import os
+import pathlib
 import warnings
 
 import polars as pl
@@ -307,8 +310,94 @@ class FmpSource(DataSource):
                              "no historical per-share dividends endpoint; see fmp.dividend_per_share")
         return None
 
+    # --- universe resolution ---
+    async def _afetch_universe(self, spec: dict) -> list[str]:
+        """Ask FMP which symbols make up the configured universe.
+
+        ``kind: financial_symbols`` is every symbol FMP publishes statements for - global,
+        multi-currency, and including OTC issues. ``kind: screener`` (the default) narrows to
+        listed operating companies; each exchange is a separate call and the results union.
+        """
+        kind = str(spec.get("kind") or "screener").lower()
+        client = self._client()
+        async with client:
+            if kind == "financial_symbols":
+                rows = await client.directory.financial_symbols()
+                return [r.get("symbol") for r in rows if r.get("symbol")]
+            if kind != "screener":
+                raise ConfigError(
+                    f"E-FMP-UNIVERSE unknown universe kind {kind!r}; "
+                    "use 'screener' or 'financial_symbols'"
+                )
+            # None means "do not filter on this"; None params are dropped before the request.
+            exchanges = spec.get("exchanges") or [None]
+            limit = int(spec.get("limit", 10000))
+            out: list[str] = []
+            for exchange in exchanges:
+                rows = await client.search.screener(
+                    exchange=exchange,
+                    country=spec.get("country"),
+                    market_cap_more_than=spec.get("market_cap_more_than"),
+                    is_etf=None if spec.get("include_etfs") else False,
+                    is_fund=None if spec.get("include_funds") else False,
+                    is_actively_trading=True if spec.get("actively_trading", True) else None,
+                    limit=limit,
+                )
+                out.extend(r.get("symbol") for r in rows if r.get("symbol"))
+            if spec.get("require_statements"):
+                # The screener lists tradable securities, which is not the same as securities
+                # FMP publishes statements for (SPAC units, trusts, fresh listings). Fetching
+                # those costs a full round of per-ticker calls to return nothing, so intersect
+                # with the statements directory - one extra call to drop many wasted ones.
+                have = {r.get("symbol", "").upper()
+                        for r in await client.directory.financial_symbols() if r.get("symbol")}
+                out = [s for s in out if s.upper() in have]
+            return out
+
+    def _universe_cache_path(self, spec: dict):
+        """Cache file for this exact spec - a spec change must not read a stale list."""
+        if not self.cache_dir:
+            return None
+        digest = hashlib.sha256(
+            json.dumps(spec, sort_keys=True, default=str).encode("utf-8")
+        ).hexdigest()[:16]
+        return pathlib.Path(self.cache_dir) / f"universe-{digest}.json"
+
+    def _resolve_universe(self, spec: dict) -> list[str]:
+        """Resolved, de-duplicated, sorted symbols - disk-cached, because entities() is called
+        on every load and re-screening the whole market each time would be wasteful."""
+        ttl_hours = float(spec.get("cache_hours", 24))
+        path = self._universe_cache_path(spec)
+        now = dt.datetime.now(dt.UTC)
+        if path is not None and path.exists():
+            try:
+                held = json.loads(path.read_text(encoding="utf-8"))
+                fetched = dt.datetime.fromisoformat(held["fetched_at"])
+                if (now - fetched).total_seconds() < ttl_hours * 3600:
+                    return list(held["symbols"])
+            except Exception as exc:  # a corrupt cache must not break the load
+                warnings.warn(f"ignoring unreadable universe cache {path}: {exc}", stacklevel=2)
+
+        symbols = sorted({str(s).upper() for s in _run(self._afetch_universe(spec)) if s})
+        if path is not None:
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(
+                    json.dumps({"fetched_at": now.isoformat(), "symbols": symbols}),
+                    encoding="utf-8",
+                )
+            except OSError as exc:  # a read-only cache dir degrades to re-fetching
+                warnings.warn(f"could not write universe cache {path}: {exc}", stacklevel=2)
+        return symbols
+
     def entities(self, universe: str | None = None) -> list[str]:
-        return list(self._tickers)
+        """Configured ``tickers`` win when set (explicit beats discovered); otherwise resolve
+        the ``universe`` spec against FMP. With neither configured there are no entities."""
+        if self._tickers:
+            return list(self._tickers)
+        if self._universe:
+            return self._resolve_universe(dict(self._universe))
+        return []
 
     def capabilities(self) -> Capabilities:
         return Capabilities(
