@@ -28,7 +28,7 @@ import polars as pl
 
 from trail.config import ConfigError
 from trail.country import to_iso3
-from trail.source import Capabilities, DataSource, FieldInfo, LoadRequest, date_col
+from trail.source import ENTITY_COL, TIME_COL, Capabilities, DataSource, FieldInfo, LoadRequest, date_col
 
 from trail_fmp import convert, mapping
 
@@ -117,6 +117,37 @@ class FmpSource(DataSource):
         renames = {c: mapping.external(c) for c in panel.columns
                    if c in mapping.PROVIDED_FIELDS and mapping.external(c) != c}
         return panel.rename(renames) if renames else panel
+
+    # --- changefeed tier (tracked-view incremental recompute) -------------------------------------
+    def _filing_dates_panel(self) -> pl.DataFrame:
+        """A panel carrying (entity, time, __date:filing_date) for the universe: requesting any one
+        statement field pulls the filing-date coordinate along (see load()). NOTE: this loads the
+        statement grid for the whole universe; a filing-date-only index is a future optimisation."""
+        probe = mapping.external(next(iter(mapping.STATEMENT_FIELDS)))
+        return self.load(LoadRequest(fields=frozenset({probe})))
+
+    def freshness_token(self) -> str | None:
+        """The watermark: the max statement filing date across the universe (ISO-8601), or None when
+        no filings are known. A tracked view stores this at build; a later reference recomputes what
+        filed past it."""
+        panel = self._filing_dates_panel()
+        if _FILING_DATE_COL not in panel.columns or panel.height == 0:
+            return None
+        m = panel.get_column(_FILING_DATE_COL).max()
+        return m.isoformat() if m is not None else None
+
+    def changed_since(self, cursor):
+        """The (entity, period-end) cells whose statement filing date is newer than `cursor` (the
+        prior watermark) - companies that filed a new or amended statement since the last build (an
+        amendment carries a newer acceptedDate, so restatements are caught too). `cursor is None` ->
+        every cell with a filing date. None only if no filing-date coordinate exists (no changefeed)."""
+        panel = self._filing_dates_panel()
+        if _FILING_DATE_COL not in panel.columns:
+            return None
+        fd = pl.col(_FILING_DATE_COL)
+        sub = (panel.filter(fd.is_not_null()) if cursor is None
+               else panel.filter(fd > dt.datetime.fromisoformat(cursor)))
+        return set(zip(sub.get_column(ENTITY_COL).to_list(), sub.get_column(TIME_COL).to_list()))
 
     def _client(self):
         """A fresh aiofmp client per load (optionally wrapped in the Parquet cache).
