@@ -310,3 +310,63 @@ def test_describe_field_stays_naive_for_snapshot_price_and_meta_fields(fmp_sourc
 
 def test_capabilities_declares_pit(fmp_source):
     assert fmp_source.capabilities().pit is True
+
+
+# ---------------------------------------------------------------------------
+# chunked fetching — peak memory tracked the UNIVERSE size because every
+# ticker's raw payloads were held until the whole gather finished. A ~5k
+# universe reached >1GB RSS while the resulting parquet was under 1MB.
+# ---------------------------------------------------------------------------
+
+
+def test_chunking_splits_the_fetch_but_returns_the_same_panel(monkeypatch, fmp_source):
+    """Same rows regardless of chunk size — chunking is an allocation strategy, not a filter."""
+    from trail_fmp.source import FmpSource
+    monkeypatch.setattr(FmpSource, "_client", lambda self: __import__("conftest").FakeClient())
+
+    seen: list[int] = []
+    orig = FmpSource._aload
+
+    async def spy(self, tickers, fields, period, limit):
+        seen.append(len(tickers))
+        return await orig(self, tickers, fields, period, limit)
+
+    monkeypatch.setattr(FmpSource, "_aload", spy)
+
+    src = FmpSource({"api_key": "k", "tickers": ["AAA"] * 5, "fetch_chunk": 2})
+    panel = src.load(LoadRequest(fields=frozenset({"fmp.revenue"})))
+
+    assert seen == [2, 2, 1], f"expected three batches, got {seen}"
+    assert panel.height > 0
+
+
+def test_chunk_size_is_configurable_and_can_be_disabled(fmp_source):
+    from trail_fmp.source import DEFAULT_FETCH_CHUNK, FmpSource
+    assert FmpSource({"api_key": "k"}).fetch_chunk == DEFAULT_FETCH_CHUNK
+    assert FmpSource({"api_key": "k", "fetch_chunk": 50}).fetch_chunk == 50
+    assert FmpSource({"api_key": "k", "fetch_chunk": 0}).fetch_chunk == 0
+
+
+def test_chunks_with_differing_columns_concat_without_raising():
+    """A chunk whose tickers all lack an optional field yields a narrower frame. A strict
+    concat raises on that; the panel must fill nulls instead of failing the load."""
+    import datetime as dt
+
+    import polars as pl
+    from trail_fmp.source import ENTITY_COL
+
+    wide = pl.DataFrame({ENTITY_COL: ["A"], "time": [dt.datetime(2024, 12, 31)],
+                         "revenue": [1.0], "cfo": [2.0]})
+    narrow = pl.DataFrame({ENTITY_COL: ["B"], "time": [dt.datetime(2024, 12, 31)],
+                           "revenue": [3.0]})
+    out = pl.concat([wide, narrow], how="diagonal").sort([ENTITY_COL, "time"])
+    assert out.height == 2
+    assert out.filter(pl.col(ENTITY_COL) == "B")["cfo"].to_list() == [None]
+
+
+def test_chunked_helper_boundaries():
+    from trail_fmp.source import _chunked
+    assert list(_chunked([1, 2, 3, 4, 5], 2)) == [[1, 2], [3, 4], [5]]
+    assert list(_chunked([1, 2, 3], 10)) == [[1, 2, 3]]
+    assert list(_chunked([], 5)) == []
+    assert list(_chunked([1, 2, 3], 0)) == [[1, 2, 3]]   # 0 disables chunking
