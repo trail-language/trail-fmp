@@ -60,6 +60,22 @@ def _parse_date(s: str) -> dt.datetime:
     return dt.datetime.strptime(s[:10], "%Y-%m-%d")
 
 
+#: Tickers fetched per round. Bounds peak memory: the raw payloads for a chunk are converted to
+#: a frame and released before the next chunk is requested. Not a rate control - aiofmp's client
+#: still caps in-flight requests and requests/minute - so this costs no wall-clock on a run that
+#: is rate-limited rather than CPU-bound.
+DEFAULT_FETCH_CHUNK = 250
+
+
+def _chunked(items: list, size: int):
+    """Yield successive `size`-length slices; one slice when size <= 0 (chunking disabled)."""
+    if size <= 0:
+        yield list(items)
+        return
+    for i in range(0, len(items), size):
+        yield items[i:i + size]
+
+
 def _run(coro):
     """asyncio.run, or a fresh loop in a worker thread when one is already running
     (Jupyter / async hosts) - the per-load fresh-client design makes this safe."""
@@ -90,6 +106,7 @@ class FmpSource(DataSource):
         self.requests_per_minute = int(rpm) if rpm else None
         self._tickers = [str(t).upper() for t in (self.options.get("tickers") or [])]
         self._universe = self.options.get("universe")
+        self.fetch_chunk = int(self.options.get("fetch_chunk", DEFAULT_FETCH_CHUNK))
 
     # --- core tier ---
     def load(self, request: LoadRequest) -> pl.DataFrame:
@@ -97,8 +114,16 @@ class FmpSource(DataSource):
         # request.fields arrive as external names (fmp.*, meta.*); resolve on internal names.
         requested = {i for f in request.fields if (i := mapping.to_internal(f)) is not None}
         tickers = [str(t).upper() for t in request.entities] if request.entities else self.entities()
+        # Fetch in chunks and fold each one into a frame before the next is requested. The raw
+        # API payloads are the memory cost here, not the panel: a ticker yields up to seven
+        # endpoints of ~15 dict rows each, and holding every ticker's dicts until the end put
+        # peak RSS in the gigabytes on a ~5k universe while the resulting parquet was under a
+        # megabyte. Converting per chunk lets each batch's dicts be collected immediately, so
+        # peak memory tracks the chunk size rather than the universe size.
+        frames: list[pl.DataFrame] = []
         if frequency == "daily":  # price-only: one row per trading day from the EOD chart
-            records = _run(self._aload_daily(tickers, periods))
+            for batch in _chunked(tickers, self.fetch_chunk):
+                frames.append(convert.to_panel(_run(self._aload_daily(batch, periods)), requested))
         else:
             period = _FREQ_TO_PERIOD.get(frequency or "annual", "annual")
             # size the fetch to the requested window: enough periods to cover it (plus a
@@ -107,8 +132,16 @@ class FmpSource(DataSource):
             if periods is not None:
                 span = periods[1] - periods[0] + 1 + 2
                 limit = span * (4 if period == "quarter" else 1)
-            records = _run(self._aload(tickers, requested, period, limit))
-        panel = convert.to_panel(records, requested)
+            for batch in _chunked(tickers, self.fetch_chunk):
+                frames.append(convert.to_panel(_run(self._aload(batch, requested, period, limit)), requested))
+        # `diagonal` because a chunk whose tickers all lack some optional field produces a
+        # narrower frame; a strict concat would raise instead of filling nulls.
+        if not frames:
+            panel = convert.to_panel([], requested)
+        elif len(frames) == 1:
+            panel = frames[0]
+        else:
+            panel = pl.concat(frames, how="diagonal").sort([ENTITY_COL, "time"])
         if periods is not None and panel.height:
             lo, hi = periods
             yr = pl.col("time").dt.year()
