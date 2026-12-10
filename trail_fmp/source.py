@@ -460,6 +460,15 @@ class FmpSource(DataSource):
         if self._tickers:
             return list(self._tickers)
         if self._universe:
+            if not isinstance(self._universe, dict):
+                raise ConfigError(
+                    "E-FMP-UNIVERSE options.universe must be a mapping of screener options "
+                    "(keys: kind ['screener' (default) | 'financial_symbols'], exchanges, "
+                    "country, limit, cache_hours, include_etfs, include_funds, "
+                    "actively_trading, require_statements), "
+                    "e.g. {kind: financial_symbols}; got "
+                    f"{type(self._universe).__name__}: {self._universe!r}"
+                )
             return self._resolve_universe(dict(self._universe))
         return []
 
