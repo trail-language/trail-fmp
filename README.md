@@ -75,7 +75,8 @@ precedence:
 | --- | --- | --- | --- |
 | `api_key` | str | *(required)* | FMP API key; falls back to the `FMP_API_KEY` env var. Missing both raises `E-FMP-KEY`. |
 | `tickers` | list[str] | `[]` | The fetch universe (uppercased). A model's own universe (via `request.entities`) scopes a given load regardless of this setting. |
-| `universe` | str | `None` | Named-universe fallback. Accepted for parity with other sources but not currently consulted by this source's `entities()` - only `tickers` scopes the fetch today. |
+| `universe` | map | `None` | Universe spec resolved against FMP by `entities()` when `tickers` is empty (disk-cached under `cache_dir`). Keys: `kind` (`screener` (default) or `financial_symbols`), `exchanges`, `country`, `limit`, `cache_hours`, `include_etfs`, `include_funds`, `actively_trading`, `require_statements` - e.g. `universe: {kind: financial_symbols}`. A non-mapping value raises `E-FMP-UNIVERSE`. |
+| `fetch_chunk` | int | `250` | Tickers fetched per batch; each batch is converted to a frame and released before the next, bounding peak memory on large universes. `<= 0` disables chunking. |
 | `cached` | bool | `false` | Wrap the client in aiofmp's `CachedClient` (Parquet-backed) to avoid refetching across runs. |
 | `cache_dir` | str | aiofmp's default | Parquet cache location, passed to `ParquetStorage`. Only read when `cached: true`. |
 | `limit` | int | `20` | Periods fetched per statement endpoint. Auto-expanded (with margin) to cover a requested period window, so it's never silently truncated. |

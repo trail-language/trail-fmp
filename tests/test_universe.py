@@ -93,6 +93,13 @@ def test_unknown_kind_is_a_config_error(monkeypatch):
         src.entities()
 
 
+def test_universe_must_be_a_mapping_not_a_bare_string(monkeypatch):
+    """Audit F5: a non-mapping universe must raise E-FMP-UNIVERSE, never a raw ValueError."""
+    src = _source(monkeypatch, universe="faang")
+    with pytest.raises(ConfigError, match="E-FMP-UNIVERSE"):
+        src.entities()
+
+
 # --- disk cache -------------------------------------------------------------
 
 def test_universe_is_cached_on_disk_across_sources(monkeypatch, tmp_path):
