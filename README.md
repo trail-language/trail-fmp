@@ -17,14 +17,14 @@ model growth at quarterly {
 
 ## Provides
 
-- **Statements** (annual + quarterly, 39 fields):
+- **Statements** (annual + quarterly, 40 fields):
   - `income.*`: revenue, cogs, gross_profit, operating_income, net_income, interest_expense,
     income_tax_expense, income_before_tax, eps_diluted, weighted_average_shares_diluted,
     weighted_average_shares, ebitda, depreciation_amortization, sga
   - `balance.*`: total_assets, current_assets, current_liabilities, total_liabilities,
     long_term_debt, total_debt, total_equity, retained_earnings, accounts_receivable, inventory,
     accounts_payable, net_fixed_assets, cash_and_equivalents, cash_and_short_term_investments,
-    minority_interest, common_stock, goodwill
+    minority_interest, common_stock, goodwill, other_current_assets
   - `cash.*`: cfo, capex, free_cash_flow, stock_issued, cfi, cff, net_change_in_cash,
     dividends_paid (`capex` and `dividends_paid` are normalized to positive magnitudes)
 - **Meta**: `meta.sector`, `meta.exchange`, `meta.is_active`, `meta.country` are a **current
