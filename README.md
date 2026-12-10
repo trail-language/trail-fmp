@@ -9,9 +9,9 @@ frequency prefix to pick, or reference bare fields for the annual default:
 
 ```trail
 model growth at quarterly {
-  export rev_ttm = ttm(quarterly.income.revenue)
+  export rev_ttm = ttm(quarterly.fmp.revenue)
   export roe     = fmp.roe
-  export pe      = daily.price.adj_close / annual.income.eps_diluted
+  export pe      = daily.fmp.adj_close / annual.fmp.eps_diluted
 }
 ```
 
@@ -106,5 +106,6 @@ fields too.
 - Some balance/cash-flow wire names follow the standard FMP `/stable` spelling; if a field
   returns null across the board, verify it against a live pull (`pytest -m live`).
 - A ticker that fails to load (paywalled endpoint, delisted symbol, transient error) is skipped
-  with a warning rather than aborting the whole panel, unless every ticker fails or the error is
-  auth/config-class.
+  with a warning rather than aborting the whole panel - unless the error is auth/config-class
+  (raised immediately), or no ticker produced any rows at all, in which case the first failure
+  is raised rather than returning a silently empty panel.
